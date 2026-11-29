@@ -36,6 +36,23 @@ PERMS = {
 def can(user, action):
     return bool(user) and action in PERMS.get(user["role"], set())
 
+def can_read(u, action):
+    """خواندن: ناظر همه‌چیز را می‌بیند، بقیه نیاز به دسترسی همان بخش دارند."""
+    if not u:
+        return False
+    if u["role"] == "observer":
+        return True
+    return can(u, action)
+
+
+def guard_read(u, action, label):
+    if not can_read(u, action):
+        return ("html", layout(u, "دسترسی", '<div class="err">نقش شما (%s) به %s دسترسی ندارد.</div>'
+                               % (esc(ROLE_LABEL.get(u["role"], u["role"])), esc(label))))
+    return None
+
+
+
 
 # ─────────────────────────── قالب HTML ───────────────────────────
 def esc(v):
@@ -684,6 +701,9 @@ def h_invoices(c):
     u = c.user
     if not u:
         return ("redirect", "/login")
+    g = guard_read(u, "invoice", "فهرست فاکتورها")
+    if g:
+        return g
     if u["role"] == "producer":
         return ("html", layout(u, "دسترسی", '<div class="err">نقش محصول‌کننده به فهرست فاکتورها دسترسی ندارد؛ '
                                'از بخش تانکرها و گزارش حساب خود استفاده کنید.</div>'))
@@ -1159,6 +1179,10 @@ def h_contracts(c):
     u = c.user
     if not u:
         return ("redirect", "/login")
+    if not (can(u, "masters") or can(u, "invoice")):
+        g = guard_read(u, "masters", "قراردادها")
+        if g:
+            return g
     rows = []
     for r in q("SELECT * FROM contracts ORDER BY id DESC"):
         bal = contract_balance(r["id"])
@@ -1270,6 +1294,9 @@ def h_journal(c):
     u = c.user
     if not u:
         return ("redirect", "/login")
+    g = guard_read(u, "journal", "روزنامه")
+    if g:
+        return g
     rows = []
     fr = c.query.get("from_", "")
     to = c.query.get("to", "")
@@ -1331,6 +1358,9 @@ def h_oil(c):
     u = c.user
     if not u:
         return ("redirect", "/login")
+    g = guard_read(u, "oil", "رسیدات جنسی")
+    if g:
+        return g
     rows = [dict(date=r["date"], note=esc(r["note"] or ""), dr=esc(acc_name(r["debit_account_id"])),
                  cr=esc(acc_name(r["credit_account_id"])), kg=money(r["qty_kg"]),
                  con=esc(contract_name(r["contract_id"])))
@@ -1391,6 +1421,9 @@ def h_reports(c):
     u = c.user
     if not u:
         return ("redirect", "/login")
+    g = guard_read(u, "report", "گزارش‌ها")
+    if g:
+        return g
     cards = [
         ("/reports/contract", "گزارش مالی هر قرارداد", "فاکتورها به عنوان بدهی + دریافتی‌ها، با مانده"),
         ("/reports/account", "گزارش مالی هر حساب", "گردش حساب مشتری/صرافی/محصول‌کننده"),
@@ -1408,6 +1441,9 @@ def h_rep_contract(c):
     u = c.user
     if not u:
         return ("redirect", "/login")
+    g = guard_read(u, "report", "گزارش‌ها")
+    if g:
+        return g
     opts = [(r["id"], r["name"]) for r in q("SELECT id,name FROM contracts ORDER BY name")]
     cid = c.gi("contract_id") or (opts[0][0] if opts else 0)
     con = q("SELECT * FROM contracts WHERE id=?", (cid,), one=True)
@@ -1459,6 +1495,9 @@ def h_rep_account(c):
     u = c.user
     if not u:
         return ("redirect", "/login")
+    g = guard_read(u, "report", "گزارش‌ها")
+    if g:
+        return g
     opts = [(r["id"], r["name"]) for r in q("SELECT id,name FROM accounts ORDER BY type,name")]
     aid = c.gi("account_id") or (opts[0][0] if opts else 0)
     acc = q("SELECT * FROM accounts WHERE id=?", (aid,), one=True)
@@ -1506,6 +1545,9 @@ def h_rep_oil(c):
     u = c.user
     if not u:
         return ("redirect", "/login")
+    g = guard_read(u, "report", "گزارش‌ها")
+    if g:
+        return g
     rows = []
     for a in q("SELECT * FROM accounts ORDER BY type,name"):
         debit = q("""SELECT COALESCE(SUM(i.total_phys_kg),0) k FROM invoices i
@@ -1530,6 +1572,9 @@ def h_rep_balances(c):
     u = c.user
     if not u:
         return ("redirect", "/login")
+    g = guard_read(u, "report", "گزارش‌ها")
+    if g:
+        return g
     sections = []
     for typ in ["customer", "sarrafi", "producer", "person", "other"]:
         accs = q("SELECT * FROM accounts WHERE type=? ORDER BY name", (typ,))
@@ -1546,7 +1591,7 @@ def h_rep_balances(c):
                              st="بسته" if a["closed"] else ""))
         sections.append('<div class="card"><h2>%s</h2>%s<div class="actions"><b>مجموع: %s افغانی / %s دالری</b>'
                         '</div></div>' % (esc(ACC_TYPE.get(typ, typ)),
-                                          rows_to_table(rows, [("name", "حساب"), ("afn", "مانده افغانی", "num"),
+                                          rows_to_table(rows, [("name", "حساب", "", True), ("afn", "مانده افغانی", "num"),
                                                                ("usd", "مانده دالری", "num"), ("st", "وضعیت")]),
                                           money(ta), money(tu)))
     return ("html", layout(u, "مانده حساب‌ها", '<h1>مانده همه حساب‌ها</h1>' + "".join(sections), "/reports"))
@@ -1570,6 +1615,9 @@ def h_rep_profit(c):
     u = c.user
     if not u:
         return ("redirect", "/login")
+    g = guard_read(u, "report", "گزارش‌ها")
+    if g:
+        return g
     fy = c.gi("fy") or J.fiscal_year(J.today_j())
     years = [r["y"] for r in q("SELECT DISTINCT substr(date,1,4) y FROM invoices ORDER BY y DESC")] or [str(fy)]
     f0, f1 = J.fy_range(fy)
