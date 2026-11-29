@@ -1,0 +1,1851 @@
+"""سرور برنامه حسابداری بارچالانی — Python stdlib + SQLite (بدون وابستگی خارجی)."""
+import csv
+import io
+import os
+import re
+import secrets
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import jalali as J
+from db import q, ex, init_db, connect, check_pw
+import calc
+
+HOST = os.environ.get("BARCHALANI_HOST", "0.0.0.0")
+PORT = int(os.environ.get("BARCHALANI_PORT", "8000"))
+SESSIONS = {}   # token -> user dict
+
+ROLE_LABEL = {
+    "admin": "مدیر سیستم",
+    "registrar": "ثبت‌کننده (مرز)",
+    "producer": "محصول‌کننده",
+    "observer": "ناظر",
+    "accountant": "حسابدار",
+}
+
+# دسترسی‌ها: هر نقش چه کارهایی می‌تواند بکند
+PERMS = {
+    "admin": {"masters", "invoice", "item", "cost", "journal", "oil", "report", "user", "delete"},
+    "accountant": {"invoice", "item", "cost", "journal", "oil", "report"},
+    "registrar": {"item"},
+    "producer": {"cost", "report"},
+    "observer": {"report"},
+}
+
+
+def can(user, action):
+    return bool(user) and action in PERMS.get(user["role"], set())
+
+
+# ─────────────────────────── قالب HTML ───────────────────────────
+def esc(v):
+    if v is None:
+        return ""
+    return (str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace('"', "&quot;"))
+
+
+def money(v):
+    try:
+        v = float(v or 0)
+    except (TypeError, ValueError):
+        return "0"
+    return "{:,.0f}".format(v) if abs(v) >= 1 else ("{:,.3f}".format(v).rstrip("0").rstrip("."))
+
+
+CSS = """
+:root{--bg:#0f172a;--card:#ffffff;--line:#e2e8f0;--ink:#1e293b;--mut:#64748b;--acc:#0d6b7a;--acc2:#0f766e;--warn:#b45309;--bad:#b91c1c}
+*{box-sizing:border-box}
+body{margin:0;font-family:Vazirmatn,Tahoma,"Segoe UI",sans-serif;background:#f1f5f9;color:var(--ink);direction:rtl}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+header{background:linear-gradient(90deg,#0d6b7a,#0f766e);color:#fff;padding:10px 18px;display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+header .brand{font-weight:700;font-size:16px}
+header nav{display:flex;gap:12px;flex-wrap:wrap;font-size:14px}
+header nav a{color:#e6fffb}
+header .who{margin-inline-start:auto;font-size:13px;opacity:.95}
+main{padding:18px;max-width:1400px;margin:0 auto}
+h1{font-size:20px;margin:0 0 14px}h2{font-size:16px;margin:18px 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:16px;box-shadow:0 1px 2px #0f172a10}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+.kpi{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px}
+.kpi b{display:block;font-size:19px;color:var(--acc);margin-top:4px}
+table{width:100%;border-collapse:collapse;font-size:13px;background:#fff}
+th,td{padding:7px 9px;border-bottom:1px solid var(--line);text-align:right;vertical-align:middle}
+th{background:#f8fafc;font-weight:600;color:#334155;position:sticky;top:0}
+tbody tr:hover{background:#f8fbfc}
+tfoot td{font-weight:700;background:#f1f5f9}
+.num{font-family:ui-monospace,Consolas,monospace;direction:ltr;text-align:left;white-space:nowrap}
+.btn{display:inline-block;background:var(--acc);color:#fff;border:0;border-radius:8px;padding:8px 14px;font-size:13px;cursor:pointer;font-family:inherit}
+.btn:hover{background:var(--acc2);text-decoration:none;color:#fff}
+.btn.gray{background:#64748b}.btn.red{background:var(--bad)}.btn.sm{padding:4px 9px;font-size:12px}
+input,select,textarea{font-family:inherit;font-size:13px;padding:7px 9px;border:1px solid #cbd5e1;border-radius:7px;width:100%;background:#fff}
+label{display:block;font-size:12px;color:var(--mut);margin-bottom:4px}
+.f{margin-bottom:10px}
+.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0 14px}
+.actions{margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;background:#e0f2fe;color:#075985}
+.pill.g{background:#dcfce7;color:#166534}.pill.r{background:#fee2e2;color:#991b1b}.pill.y{background:#fef3c7;color:#92400e}
+.mut{color:var(--mut);font-size:12px}
+.err{background:#fee2e2;color:#991b1b;padding:8px 12px;border-radius:8px;margin-bottom:10px;font-size:13px}
+.ok{background:#dcfce7;color:#166534;padding:8px 12px;border-radius:8px;margin-bottom:10px;font-size:13px}
+.warn{background:#fef3c7;color:#92400e;padding:8px 12px;border-radius:8px;margin-bottom:10px;font-size:13px}
+.login{max-width:360px;margin:8vh auto}
+.tabs{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.tabs a{padding:6px 12px;border-radius:8px;background:#e2e8f0;font-size:13px}
+.tabs a.on{background:var(--acc);color:#fff}
+.scroll{overflow:auto;max-height:70vh;border:1px solid var(--line);border-radius:10px}
+@media print{header,.tabs,.actions{display:none}}
+"""
+
+NAV = [
+    ("/", "داشبورد", None),
+    ("/invoices", "فاکتورها", "invoice"),
+    ("/items", "تانکرها", "item"),
+    ("/journal", "روزنامه", "journal"),
+    ("/oil", "رسیدات جنسی", "oil"),
+    ("/reports", "گزارش‌ها", "report"),
+    ("/contracts", "قراردادها", "masters"),
+    ("/accounts", "حساب‌ها", "masters"),
+    ("/products", "کالاها", "masters"),
+    ("/ports", "بنادر", "masters"),
+    ("/cost-types", "کاتالوگ هزینه", "masters"),
+    ("/users", "کاربران", "user"),
+]
+
+
+def layout(user, title, body, active=None, msg=None, err=None):
+    if user:
+        links = "".join(
+            '<a href="%s" style="%s">%s</a>' % (u, "font-weight:700;text-decoration:underline" if u == active else "", esc(t))
+            for u, t, perm in NAV if perm is None or can(user, perm) or user["role"] == "observer")
+        bar = ('<header><div class="brand">حسابداری بارچالانی</div><nav>%s</nav>'
+               '<div class="who">%s — %s | <a href="/logout" style="color:#fff">خروج</a></div></header>'
+               % (links, esc(user["full_name"]), esc(ROLE_LABEL.get(user["role"], user["role"]))))
+    else:
+        bar = '<header><div class="brand">حسابداری بارچالانی</div></header>'
+    msgs = ""
+    if err:
+        msgs += '<div class="err">%s</div>' % esc(err)
+    if msg:
+        msgs += '<div class="ok">%s</div>' % esc(msg)
+    return ('<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            "<title>%s</title><style>%s</style></head><body>%s<main>%s%s</main></body></html>"
+            % (esc(title), CSS, bar, msgs, body))
+
+
+def rows_to_table(rows, cols, total_row=None, empty="موردی ثبت نشده است."):
+    if not rows:
+        return '<p class="mut">%s</p>' % esc(empty)
+    th = "".join("<th>%s</th>" % esc(c[1]) for c in cols)
+    trs = []
+    for r in rows:
+        tds = []
+        for c in cols:
+            v = r[c[0]] if not callable(c[0]) else c[0](r)
+            cls = ' class="num"' if len(c) > 2 and c[2] == "num" else ""
+            tds.append("<td%s>%s</td>" % (cls, v if (len(c) > 3 and c[3]) else esc(v)))
+        trs.append("<tr>%s</tr>" % "".join(tds))
+    foot = ""
+    if total_row:
+        foot = "<tfoot><tr>%s</tr></tfoot>" % "".join(
+            "<td>%s</td>" % (v if len(total_row) > i and total_row[i][1] else "") for i, v in enumerate(total_row))
+    return '<div class="scroll"><table><thead><tr>%s</tr></thead><tbody>%s</tbody>%s</table></div>' % (th, "".join(trs), foot)
+
+
+def txt(name, label, value="", req=False, type="text", hint="", extra=""):
+    return ('<div class="f"><label>%s%s</label><input type="%s" name="%s" value="%s" %s %s>%s</div>'
+            % (esc(label), " *" if req else "", type, name, esc(value), "required" if req else "",
+               extra, '<div class="mut">%s</div>' % esc(hint) if hint else ""))
+
+
+def num(name, label, value=0, req=False, hint="", step="any"):
+    return txt(name, label, value, req, "number", hint, 'step="%s"' % step)
+
+
+def datef(name, label, value=None, req=True):
+    return txt(name, label, J.fmt(value or J.today_j()), req, "text", "قالب: ۱۴۰۵/۰۳/۱۱")
+
+
+def sel(name, label, options, value=None, req=False, hint=""):
+    opts = "".join('<option value="%s"%s>%s</option>'
+                   % (esc(v), " selected" if str(v) == str(value) else "", esc(t)) for v, t in options)
+    return ('<div class="f"><label>%s%s</label><select name="%s" %s>%s</select>%s</div>'
+            % (esc(label), " *" if req else "", name, "required" if req else "", opts,
+               '<div class="mut">%s</div>' % esc(hint) if hint else ""))
+
+
+def chk(name, label, checked=False):
+    return ('<div class="f"><label style="color:#1e293b"><input type="checkbox" name="%s" value="1" %s '
+            'style="width:auto"> %s</label></div>' % (name, "checked" if checked else "", esc(label)))
+
+
+def frm(action, fields, submit="ذخیره", hidden=None, danger=False):
+    h = "".join('<input type="hidden" name="%s" value="%s">' % (k, esc(v)) for k, v in (hidden or {}).items())
+    return ('<form method="post" action="%s">%s<div class="form-grid">%s</div>'
+            '<div class="actions"><button class="btn%s" type="submit">%s</button>'
+            '<a class="btn gray" href="javascript:history.back()">انصراف</a></div></form>'
+            % (esc(action), h, "".join(fields), " red" if danger else "", esc(submit)))
+
+
+def account_options(types=None, include_closed=False):
+    sql = "SELECT id,name,type FROM accounts"
+    args = []
+    if types:
+        sql += " WHERE type IN (%s)" % ",".join("?" * len(types))
+        args += list(types)
+        if not include_closed:
+            sql += " AND closed=0"
+    elif not include_closed:
+        sql += " WHERE closed=0"
+    return [(r["id"], "%s (%s)" % (r["name"], ACC_TYPE.get(r["type"], r["type"])))
+            for r in q(sql + " ORDER BY name", tuple(args))]
+
+
+ACC_TYPE = {"customer": "مشتری", "sarrafi": "صرافی", "person": "اشخاص",
+            "producer": "محصول‌کننده", "other": "دیگر"}
+
+CALC_TYPES = {"by_cost": "به اساس هزینه", "per_ton": "فی تن",
+              "convert_usd": "تبدیل به دالر به نرخ روز"}
+
+
+# ─────────────────────────── هسته HTTP ───────────────────────────
+class Ctx:
+    def __init__(self, method, path, query, form, user, params=()):
+        self.method, self.path, self.query, self.form = method, path, query, form
+        self.user, self.params = user, params
+        self.flash = ""
+
+    def g(self, k, default=""):
+        v = self.form.get(k, self.query.get(k, default))
+        return v if v is not None else default
+
+    def gi(self, k, default=0):
+        try:
+            return int(float(self.g(k, default) or default))
+        except (TypeError, ValueError):
+            return default
+
+    def gf(self, k, default=0.0):
+        try:
+            return float(str(self.g(k, default) or default).replace(",", ""))
+        except (TypeError, ValueError):
+            return default
+
+    def gj(self, k, default=None):
+        return J.parse(self.g(k, "")) if self.g(k, "") else (default or J.today_j())
+
+
+def need(u, action):
+    if not u:
+        return ("redirect", "/login")
+    if not can(u, action):
+        return ("html", layout(u, "دسترسی ندارید",
+                               '<div class="err">نقش شما (%s) اجازه این کار را ندارد.</div>'
+                               % esc(ROLE_LABEL.get(u["role"], u["role"]))))
+    return None
+
+
+def msg_ok(c, url, text):
+    return ("redirect", url + ("&" if "?" in url else "?") + "msg=" + urllib.parse.quote(text))
+
+
+# ---------------- ورود / خروج ----------------
+def h_login_form(c):
+    body = ('<div class="card login"><h1>ورود به سیستم</h1>'
+            + frm("/login", [txt("username", "نام کاربری", req=True),
+                             txt("password", "رمز عبور", type="password", req=True)], "ورود")
+            + '<p class="mut" style="margin-top:12px">کاربران نمونه: admin/admin123 — accountant/acc123 — '
+              'registrar/reg123 — producer/prod123 — observer/obs123</p></div>')
+    return ("html", layout(None, "ورود", body))
+
+
+def h_login(c):
+    un, pw = c.g("username").strip(), c.g("password")
+    u = q("SELECT * FROM users WHERE username=? AND active=1", (un,), one=True)
+    if not u or not check_pw(pw, u["password"]):
+        return ("html", layout(None, "ورود", '<div class="card login"><div class="err">نام کاربری یا رمز '
+                               'اشتباه است.</div>' + frm("/login", [txt("username", "نام کاربری", un),
+                               txt("password", "رمز عبور", type="password")], "ورود") + "</div>"))
+    tok = secrets.token_urlsafe(24)
+    SESSIONS[tok] = dict(u)
+    return ("redirect", "/", [("Set-Cookie", "sid=%s; Path=/; HttpOnly; SameSite=Lax" % tok)])
+
+
+def h_logout(c):
+    return ("redirect", "/login", [("Set-Cookie", "sid=; Path=/; Max-Age=0")])
+
+
+# ---------------- داشبورد ----------------
+def h_dash(c):
+    u = c.user
+    fy = J.fiscal_year(J.today_j())
+    f0, f1 = J.fy_range(fy)
+    inv = q("SELECT COUNT(*) n, COALESCE(SUM(total_afn_customer),0) a, COALESCE(SUM(total_usd_customer),0) b,"
+            " COALESCE(SUM(total_kg),0) k, COALESCE(SUM(total_phys_kg),0) ph FROM invoices"
+            " WHERE date BETWEEN ? AND ?", (f0, f1), one=True)
+    items = q("SELECT COUNT(*) n FROM items WHERE date BETWEEN ? AND ?", (f0, f1), one=True)
+    owe = q("SELECT COALESCE(SUM(amount_afn),0) a FROM journal WHERE date BETWEEN ? AND ?", (f0, f1), one=True)
+    kpis = [
+        ("فاکتورهای سال مالی %s" % fy, money(inv["n"])),
+        ("مجموع هزینه مشتری (افغانی)", money(inv["a"])),
+        ("مجموع هزینه مشتری (دالری)", money(inv["b"])),
+        ("تعداد تانکرها", money(items["n"])),
+        ("وزن محصولی (کیلو)", money(inv["k"])),
+        ("بدهی جنسی (کیلو)", money(inv["ph"])),
+    ]
+    cards = "".join('<div class="kpi"><span class="mut">%s</span><b>%s</b></div>' % (esc(t), esc(v)) for t, v in kpis)
+    quick = ('<div class="actions">'
+             + ('<a class="btn" href="/invoices/new">فاکتور جدید</a>' if can(u, "invoice") else "")
+             + ('<a class="btn" href="/items/new">ثبت تانکر</a>' if can(u, "item") else "")
+             + ('<a class="btn" href="/journal/new">ثبت روزنامه</a>' if can(u, "journal") else "")
+             + '<a class="btn gray" href="/reports">گزارش‌ها</a></div>')
+    last = q("SELECT * FROM invoices ORDER BY id DESC LIMIT 8")
+    rows = [dict(number=r["number"], date=r["date"],
+                 cus=money(r["total_afn_customer"]), cus_usd=money(r["total_usd_customer"]),
+                 kg=money(r["total_kg"]), link='<a href="/invoices/%d">%s</a>' % (r["id"], esc(r["number"])))
+            for r in last]
+    tbl = rows_to_table(rows, [("link", "شماره فاکتور", "", True), ("date", "تاریخ"),
+                               ("kg", "وزن (کیلو)", "num"), ("cus", "هزینه مشتری افغانی", "num"),
+                               ("cus_usd", "دالری", "num")])
+    return ("html", layout(u, "داشبورد", '<h1>داشبورد</h1><div class="grid">%s</div>'
+                           '<div class="card" style="margin-top:16px">%s</div>'
+                           '<h2>آخرین فاکتورها</h2>%s' % (cards, quick, tbl), "/", c.query.get("msg")))
+
+
+# ---------------- حساب‌ها ----------------
+def h_accounts(c):
+    r = need(c.user, "masters") if c.user["role"] != "observer" else None
+    if r:
+        return r
+    rows = []
+    for a in q("SELECT * FROM accounts ORDER BY type,name"):
+        bal = q("""SELECT COALESCE(SUM(CASE WHEN debit_account_id=? THEN amount_afn ELSE 0 END),0)
+                   - COALESCE(SUM(CASE WHEN credit_account_id=? THEN amount_afn ELSE 0 END),0) b
+                   FROM journal""", (a["id"], a["id"]), one=True)["b"]
+        rows.append(dict(name=esc(a["name"]), type=ACC_TYPE.get(a["type"], a["type"]),
+                         closed="<span class='pill r'>بسته</span>" if a["closed"] else "<span class='pill g'>باز</span>",
+                         bal='<span class="num">%s</span>' % money(bal),
+                         act='<a class="btn sm gray" href="/accounts/edit/%d">ویرایش</a>' % a["id"]))
+    body = ('<h1>حساب‌ها / طرف‌حساب‌ها</h1><div class="tabs"><a class="on" href="/accounts">حساب‌ها</a>'
+            '<a href="/contracts">قراردادها</a></div>'
+            + rows_to_table(rows, [("name", "نام حساب"), ("type", "نوع"), ("bal", "مانده (افغانی)", "", True),
+                                   ("closed", "وضعیت", "", True), ("act", "", "", True)])
+            + ('<div class="actions"><a class="btn" href="/accounts/new">حساب جدید</a></div>'))
+    return ("html", layout(c.user, "حساب‌ها", body, "/accounts", c.query.get("msg")))
+
+
+def account_form(a=None):
+    a = a or {}
+    return frm("/accounts/save", [
+        txt("name", "نام حساب", a.get("name", ""), True),
+        sel("type", "نوع حساب", [(k, v) for k, v in ACC_TYPE.items()], a.get("type", "customer"), True),
+        chk("closed", "حساب بسته شود (در گزارش‌ها دیده نمی‌شود)", bool(a.get("closed"))),
+        txt("note", "توضیحات", a.get("note", "")),
+    ], hidden={"id": a.get("id", "")})
+
+
+def h_account_new(c):
+    r = need(c.user, "masters")
+    return r or ("html", layout(c.user, "حساب جدید", '<h1>حساب جدید</h1><div class="card">%s</div>'
+                                % account_form(), "/accounts"))
+
+
+def h_account_edit(c, aid):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    a = dict(q("SELECT * FROM accounts WHERE id=?", (int(aid),), one=True))
+    return ("html", layout(c.user, "ویرایش حساب", '<h1>ویرایش حساب</h1><div class="card">%s</div>'
+                           % account_form(a), "/accounts"))
+
+
+def h_account_save(c):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    name, typ = c.g("name").strip(), c.g("type")
+    if not name:
+        return ("html", layout(c.user, "خطا", '<div class="err">نام حساب الزامی است.</div>'))
+    if c.gi("id"):
+        if c.g("closed") and abs(account_balance(c.gi("id"))) > 0.5:
+            return ("html", layout(c.user, "خطا", '<div class="err">مانده حساب صفر نیست؛ بستن مجاز نیست.</div>'))
+        ex("UPDATE accounts SET name=?,type=?,closed=?,note=? WHERE id=?",
+           (name, typ, 1 if c.g("closed") else 0, c.g("note"), c.gi("id")))
+    else:
+        ex("INSERT INTO accounts(name,type,closed,note) VALUES(?,?,?,?)",
+           (name, typ, 1 if c.g("closed") else 0, c.g("note")))
+    return msg_ok(c, "/accounts", "حساب ذخیره شد.")
+
+
+def account_balance(aid):
+    row = q("""SELECT COALESCE(SUM(CASE WHEN debit_account_id=? THEN amount_afn ELSE 0 END),0)
+               - COALESCE(SUM(CASE WHEN credit_account_id=? THEN amount_afn ELSE 0 END),0) b
+               FROM journal""", (aid, aid), one=True)
+    return row["b"] if row else 0
+
+
+# ---------------- کالاها ----------------
+PROD_FIELDS = [("coef_product", "ضریب محصول"), ("coef_60", "ضریب فیصدی ۶۰ پول / جنسی"),
+               ("coef_20", "ضریب فیصدی ۲۰ پول"), ("coef_qc", "ضریب کنترل کیفیت"),
+               ("coef_transport", "ضریب ترانسپورت"), ("customs_price", "قیمت بار در گمرک"),
+               ("customs_rate", "نرخ ارز گمرک"), ("market_price", "قیمت بار در بازار")]
+
+
+def h_products(c):
+    r = need(c.user, "masters") if c.user["role"] != "observer" else None
+    if r:
+        return r
+    rows = []
+    for p in q("SELECT * FROM products ORDER BY name"):
+        rows.append(dict(name=esc(p["name"]),
+                         f60=p["coef_60"], f20=p["coef_20"], qc=p["coef_qc"],
+                         tr=p["coef_transport"], mk=money(p["market_price"]),
+                         act='<a class="btn sm gray" href="/products/edit/%d">ویرایش</a>' % p["id"]))
+    body = ('<h1>کالاها و ضرایب تعرفه</h1>' + rows_to_table(
+        rows, [("name", "کالا"), ("f60", "ضریب ۶۰ پول", "num"), ("f20", "ضریب ۲۰ پول", "num"),
+               ("qc", "ضریب کنترل کیفیت", "num"), ("tr", "ضریب ترانسپورت", "num"),
+               ("mk", "قیمت بازار", "num"), ("act", "", "", True)])
+        + '<div class="actions"><a class="btn" href="/products/new">کالای جدید</a></div>')
+    return ("html", layout(c.user, "کالاها", body, "/products", c.query.get("msg")))
+
+
+def product_form(p=None):
+    p = p or {}
+    return frm("/products/save", [txt("name", "نام کالا", p.get("name", ""), True)] +
+               [num(k, lbl, p.get(k, 0), True) for k, lbl in PROD_FIELDS], hidden={"id": p.get("id", "")})
+
+
+def h_product_new(c):
+    r = need(c.user, "masters")
+    return r or ("html", layout(c.user, "کالای جدید", '<h1>کالای جدید</h1><div class="card">%s</div>'
+                                % product_form(), "/products"))
+
+
+def h_product_edit(c, pid):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    p = dict(q("SELECT * FROM products WHERE id=?", (int(pid),), one=True))
+    return ("html", layout(c.user, "ویرایش کالا", '<h1>ویرایش کالا</h1><div class="card">%s</div>'
+                           % product_form(p), "/products"))
+
+
+def h_product_save(c):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    vals = [c.gf(k) for k, _ in PROD_FIELDS]
+    if c.gi("id"):
+        ex("UPDATE products SET name=?," + ",".join("%s=?" % k for k, _ in PROD_FIELDS) + " WHERE id=?",
+           tuple([c.g("name")] + vals + [c.gi("id")]))
+    else:
+        ex("INSERT INTO products(name," + ",".join(k for k, _ in PROD_FIELDS) + ") VALUES(" +
+           ",".join("?" * (len(PROD_FIELDS) + 1)) + ")", tuple([c.g("name")] + vals))
+    return msg_ok(c, "/products", "کالا ذخیره شد.")
+
+
+# ---------------- بنادر / جوازها ----------------
+def h_ports(c):
+    r = need(c.user, "masters") if c.user["role"] != "observer" else None
+    if r:
+        return r
+    rows = [dict(name=esc(p["name"]), dz=money(p["dozbolagh"]),
+                 prod=esc(acc_name(p["producer_account_id"])),
+                 act='<a class="btn sm gray" href="/ports/edit/%d">ویرایش</a>' % p["id"])
+            for p in q("SELECT * FROM ports ORDER BY name")]
+    lic = [dict(name=esc(l["name"]), act='<a class="btn sm gray" href="/licenses/edit/%d">ویرایش</a>' % l["id"])
+           for l in q("SELECT * FROM licenses ORDER BY name")]
+    body = ('<h1>بنادر و جوازهای محصولی</h1><div class="card"><h2>بنادر</h2>'
+            + rows_to_table(rows, [("name", "بندر"), ("dz", "دوزبلاغ", "num"),
+                                   ("prod", "محصول‌کننده پیش‌فرض"), ("act", "", "", True)])
+            + '<div class="actions"><a class="btn sm" href="/ports/new">بندر جدید</a></div></div>'
+            '<div class="card"><h2>جوازهای محصولی</h2>'
+            + rows_to_table(lic, [("name", "نام جواز"), ("act", "", "", True)])
+            + '<div class="actions"><a class="btn sm" href="/licenses/new">جواز جدید</a></div></div>')
+    return ("html", layout(c.user, "بنادر", body, "/ports", c.query.get("msg")))
+
+
+def acc_name(aid):
+    if not aid:
+        return ""
+    a = q("SELECT name FROM accounts WHERE id=?", (aid,), one=True)
+    return a["name"] if a else ""
+
+
+def h_port_new(c):
+    r = need(c.user, "masters")
+    return r or ("html", layout(c.user, "بندر جدید", '<h1>بندر جدید</h1><div class="card">%s</div>'
+                                % frm("/ports/save", [txt("name", "نام بندر", req=True),
+                                                      num("dozbolagh", "دوزبلاغ"),
+                                                      sel("producer_account_id", "محصول‌کننده پیش‌فرض",
+                                                          [("", "—")] + account_options(["producer"]))]),
+                                "/ports"))
+
+
+def h_port_edit(c, pid):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    p = dict(q("SELECT * FROM ports WHERE id=?", (int(pid),), one=True))
+    return ("html", layout(c.user, "ویرایش بندر", '<h1>ویرایش بندر</h1><div class="card">%s</div>'
+                           % frm("/ports/save", [txt("name", "نام بندر", p["name"], True),
+                                                 num("dozbolagh", "دوزبلاغ", p["dozbolagh"]),
+                                                 sel("producer_account_id", "محصول‌کننده پیش‌فرض",
+                                                     [("", "—")] + account_options(["producer"]),
+                                                     p["producer_account_id"])],
+                                 hidden={"id": p["id"]}), "/ports"))
+
+
+def h_port_save(c):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    pa = c.gi("producer_account_id") or None
+    if c.gi("id"):
+        ex("UPDATE ports SET name=?,dozbolagh=?,producer_account_id=? WHERE id=?",
+           (c.g("name"), c.gf("dozbolagh"), pa, c.gi("id")))
+    else:
+        ex("INSERT INTO ports(name,dozbolagh,producer_account_id) VALUES(?,?,?)",
+           (c.g("name"), c.gf("dozbolagh"), pa))
+    return msg_ok(c, "/ports", "بندر ذخیره شد.")
+
+
+def h_license_new(c):
+    r = need(c.user, "masters")
+    return r or ("html", layout(c.user, "جواز جدید", '<h1>جواز جدید</h1><div class="card">%s</div>'
+                                % frm("/licenses/save", [txt("name", "نام جواز", req=True)]), "/ports"))
+
+
+def h_license_edit(c, lid):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    l = q("SELECT * FROM licenses WHERE id=?", (int(lid),), one=True)
+    return ("html", layout(c.user, "ویرایش جواز", '<h1>ویرایش جواز</h1><div class="card">%s</div>'
+                           % frm("/licenses/save", [txt("name", "نام جواز", l["name"], True)],
+                                 hidden={"id": l["id"]}), "/ports"))
+
+
+def h_license_save(c):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    if c.gi("id"):
+        ex("UPDATE licenses SET name=? WHERE id=?", (c.g("name"), c.gi("id")))
+    else:
+        ex("INSERT INTO licenses(name) VALUES(?)", (c.g("name"),))
+    return msg_ok(c, "/ports", "جواز ذخیره شد.")
+
+
+# ---------------- کاتالوگ هزینه ----------------
+RULES = {"manual": "دستی (کاربر ثبت می‌کند)", "product_coef": "وزن × ضریب محصول",
+         "fawaed": "لیتراژ × ۲ + ۱۲۵۰", "fnm60cash": "فیصدی ۶۰ پول (نقدی)",
+         "fnm20": "وزن × ضریب ۲۰ پول", "physical": "فیصدی جنسی (کیلو)",
+         "qc": "وزن × ضریب کنترل کیفیت × نرخ ارز", "dozbolagh": "دوزبلاغ بندر",
+         "transport": "وزن × ضریب ترانسپورت", "freight_afn": "وزن × کرایه افغانی فی کیلو",
+         "freight_usd": "وزن × کرایه دالری فی کیلو", "license_kg": "وزن × کمیسیون جواز فی کیلو",
+         "contract_afn": "کمیسیون بارچالان (قرارداد)", "contract_afn_misc": "متفرقه افغانی قرارداد",
+         "contract_usd": "متفرقه دالری قرارداد", "sarraf": "مجموع هزینه افغانی × ضریب صراف ÷ ۱۰۰۰۰۰",
+         "per_ton_usd": "فی تن دالاری × (وزن÷۱۰۰۰)", "per_ton_afn": "فی تن افغانی × (وزن÷۱۰۰۰)"}
+
+
+def h_cost_types(c):
+    r = need(c.user, "masters") if c.user["role"] != "observer" else None
+    if r:
+        return r
+    rows = [dict(name=esc(t["name"]), rule=esc(RULES.get(t["rule"], t["rule"])),
+                 cur=esc({"AFN": "افغانی", "USD": "دالری", "KG": "کیلو (جنسی)"}.get(t["currency"], t["currency"])),
+                 side=esc({"customer": "مشتری", "producer": "محصول‌کننده", "both": "هر دو"}[t["side"]]),
+                 sort=t["sort"],
+                 st="<span class='pill g'>فعال</span>" if t["active"] else "<span class='pill r'>غیرفعال</span>",
+                 act='<a class="btn sm gray" href="/cost-types/edit/%d">ویرایش</a>' % t["id"])
+            for t in q("SELECT * FROM cost_types ORDER BY sort,id")]
+    body = ('<h1>کاتالوگ هزینه‌ها</h1><p class="mut">هر نوع هزینه یک ردیف است؛ برای افزودن هزینه جدید فقط '
+            'همین‌جا اضافه کنید — نیازی به تغییر ساختار نیست.</p>'
+            + rows_to_table(rows, [("name", "نام هزینه"), ("rule", "قاعده محاسبه"), ("cur", "واحد"),
+                                   ("side", "سمت پیش‌فرض"), ("sort", "ترتیب"), ("st", "وضعیت", "", True),
+                                   ("act", "", "", True)])
+            + '<div class="actions"><a class="btn" href="/cost-types/new">هزینه جدید</a></div>')
+    return ("html", layout(c.user, "کاتالوگ هزینه", body, "/cost-types", c.query.get("msg")))
+
+
+def cost_type_form(t=None):
+    t = t or {}
+    return frm("/cost-types/save", [
+        txt("name", "نام هزینه", t.get("name", ""), True),
+        sel("rule", "قاعده محاسبه", list(RULES.items()), t.get("rule", "manual"),
+            hint="قاعده «دستی» یعنی کاربر مبلغ را خودش وارد می‌کند."),
+        sel("currency", "واحد", [("AFN", "افغانی"), ("USD", "دالری"), ("KG", "کیلو (جنسی)")],
+            t.get("currency", "AFN")),
+        sel("side", "سمت پیش‌فرض", [("customer", "مشتری"), ("producer", "محصول‌کننده"), ("both", "هر دو")],
+            t.get("side", "customer")),
+        num("sort", "ترتیب نمایش", t.get("sort", 100)),
+        sel("active", "وضعیت", [("1", "فعال"), ("0", "غیرفعال")], t.get("active", 1)),
+    ], hidden={"id": t.get("id", "")})
+
+
+def h_cost_type_new(c):
+    r = need(c.user, "masters")
+    return r or ("html", layout(c.user, "هزینه جدید", '<h1>هزینه جدید</h1><div class="card">%s</div>'
+                                % cost_type_form(), "/cost-types"))
+
+
+def h_cost_type_edit(c, tid):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    t = dict(q("SELECT * FROM cost_types WHERE id=?", (int(tid),), one=True))
+    return ("html", layout(c.user, "ویرایش هزینه", '<h1>ویرایش هزینه</h1><div class="card">%s</div>'
+                           % cost_type_form(t), "/cost-types"))
+
+
+def h_cost_type_save(c):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    args = (c.g("name"), c.g("rule"), c.g("currency"), c.g("side"), c.gi("sort", 100), c.gi("active", 1))
+    if c.gi("id"):
+        ex("UPDATE cost_types SET name=?,rule=?,currency=?,side=?,sort=?,active=? WHERE id=?",
+           args + (c.gi("id"),))
+    else:
+        ex("INSERT INTO cost_types(name,rule,currency,side,sort,active,is_auto) VALUES(?,?,?,?,?,?,0)", args)
+    return msg_ok(c, "/cost-types", "ذخیره شد.")
+
+
+# ---------------- کاربران ----------------
+def h_users(c):
+    r = need(c.user, "user")
+    if r:
+        return r
+    rows = [dict(username=esc(u["username"]), name=esc(u["full_name"]),
+                 role=esc(ROLE_LABEL.get(u["role"], u["role"])),
+                 st="<span class='pill g'>فعال</span>" if u["active"] else "<span class='pill r'>غیرفعال</span>",
+                 act='<a class="btn sm gray" href="/users/edit/%d">ویرایش</a>' % u["id"])
+            for u in q("SELECT * FROM users ORDER BY id")]
+    return ("html", layout(c.user, "کاربران", '<h1>کاربران</h1>'
+                           + rows_to_table(rows, [("username", "نام کاربری"), ("name", "نام"),
+                                                  ("role", "نقش"), ("st", "وضعیت", "", True),
+                                                  ("act", "", "", True)])
+                           + '<div class="actions"><a class="btn" href="/users/new">کاربر جدید</a></div>',
+                           "/users", c.query.get("msg")))
+
+
+def user_form(u=None):
+    u = u or {}
+    return frm("/users/save", [
+        txt("username", "نام کاربری", u.get("username", ""), True),
+        txt("full_name", "نام کامل", u.get("full_name", ""), True),
+        sel("role", "نقش", [(k, v) for k, v in ROLE_LABEL.items()], u.get("role", "observer"), True),
+        txt("password", "رمز عبور", "", type="password", hint="برای ویرایش، خالی بگذارید تا تغییر نکند." if u else ""),
+        sel("active", "وضعیت", [("1", "فعال"), ("0", "غیرفعال")], u.get("active", 1)),
+    ], hidden={"id": u.get("id", "")})
+
+
+def h_user_new(c):
+    r = need(c.user, "user")
+    return r or ("html", layout(c.user, "کاربر جدید", '<h1>کاربر جدید</h1><div class="card">%s</div>'
+                                % user_form(), "/users"))
+
+
+def h_user_edit(c, uid):
+    r = need(c.user, "user")
+    if r:
+        return r
+    u = dict(q("SELECT * FROM users WHERE id=?", (int(uid),), one=True))
+    return ("html", layout(c.user, "ویرایش کاربر", '<h1>ویرایش کاربر</h1><div class="card">%s</div>'
+                           % user_form(u), "/users"))
+
+
+def h_user_save(c):
+    r = need(c.user, "user")
+    if r:
+        return r
+    from db import hash_pw
+    if c.gi("id"):
+        ex("UPDATE users SET username=?,full_name=?,role=?,active=? WHERE id=?",
+           (c.g("username"), c.g("full_name"), c.g("role"), c.gi("active", 1), c.gi("id")))
+        if c.g("password"):
+            ex("UPDATE users SET password=? WHERE id=?", (hash_pw(c.g("password")), c.gi("id")))
+    else:
+        ex("INSERT INTO users(username,password,full_name,role,active) VALUES(?,?,?,?,?)",
+           (c.g("username"), hash_pw(c.g("password") or "123456"), c.g("full_name"),
+            c.g("role"), c.gi("active", 1)))
+    return msg_ok(c, "/users", "کاربر ذخیره شد.")
+
+
+# ---------------- فاکتورها ----------------
+def invoice_contract_opts():
+    return [("", "— بدون قرارداد —")] + [(r["id"], "«%s» — %s" % (r["name"], acc_name(r["party_account_id"])))
+                                        for r in q("SELECT * FROM contracts WHERE closed=0 ORDER BY name")]
+
+
+def h_invoices(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    if u["role"] == "producer":
+        return ("html", layout(u, "دسترسی", '<div class="err">نقش محصول‌کننده به فهرست فاکتورها دسترسی ندارد؛ '
+                               'از بخش تانکرها و گزارش حساب خود استفاده کنید.</div>'))
+    rows = []
+    for r in q("SELECT * FROM invoices ORDER BY date DESC, id DESC"):
+        rows.append(dict(num='<a href="/invoices/%d">%s</a>' % (r["id"], esc(r["number"])),
+                         date=r["date"], con=esc(contract_name(r["contract_id"])),
+                         prod=esc(acc_name(r["producer_account_id"])),
+                         kg=money(r["total_kg"]), afn=money(r["total_afn_customer"]),
+                         usd=money(r["total_usd_customer"]), phys=money(r["total_phys_kg"]),
+                         tr="<span class='pill y'>ترانشیپ</span>" if r["tranship"] else ""))
+    body = ('<h1>فاکتورها</h1>' + rows_to_table(
+        rows, [("num", "شماره", "", True), ("date", "تاریخ"), ("con", "قرارداد"), ("prod", "محصول‌کننده"),
+               ("kg", "وزن (کیلو)", "num"), ("afn", "هزینه مشتری افغانی", "num"),
+               ("usd", "دالری", "num"), ("phys", "جنسی (کیلو)", "num"), ("tr", "", "", True)])
+        + ('<div class="actions"><a class="btn" href="/invoices/new">فاکتور جدید</a></div>'
+           if can(u, "invoice") else ""))
+    return ("html", layout(u, "فاکتورها", body, "/invoices", c.query.get("msg")))
+
+
+def contract_name(cid):
+    if not cid:
+        return "—"
+    r = q("SELECT name FROM contracts WHERE id=?", (cid,), one=True)
+    return r["name"] if r else "—"
+
+
+def invoice_form(inv=None):
+    inv = inv or {}
+    return frm("/invoices/save", [
+        datef("date", "تاریخ فاکتور", inv.get("date") and J.parse(inv["date"])),
+        txt("number", "شماره فاکتور", inv.get("number", ""), hint="خالی بگذارید تا سیستم شماره بدهد."),
+        sel("contract_id", "قرارداد", invoice_contract_opts(), inv.get("contract_id"), True),
+        sel("producer_account_id", "محصول‌کننده", [("", "—")] + account_options(["producer"]),
+            inv.get("producer_account_id"), True, "یک فاکتور فقط تانکرهای یک محصول‌کننده را دارد."),
+        chk("tranship", "این فاکتور ترانشیپ دارد", bool(inv.get("tranship"))),
+        txt("note", "شرح", inv.get("note", "")),
+    ], hidden={"id": inv.get("id", "")})
+
+
+def h_invoice_new(c):
+    r = need(c.user, "invoice")
+    return r or ("html", layout(c.user, "فاکتور جدید", '<h1>فاکتور جدید</h1><div class="card">%s</div>'
+                                % invoice_form(), "/invoices"))
+
+
+def h_invoice_edit(c, iid):
+    r = need(c.user, "invoice")
+    if r:
+        return r
+    inv = dict(q("SELECT * FROM invoices WHERE id=?", (int(iid),), one=True))
+    return ("html", layout(c.user, "ویرایش فاکتور", '<h1>ویرایش فاکتور %s</h1><div class="card">%s</div>'
+                           % (esc(inv["number"]), invoice_form(inv)), "/invoices"))
+
+
+def h_invoice_save(c):
+    r = need(c.user, "invoice")
+    if r:
+        return r
+    d = J.fmt(c.gj("date"))
+    cid = c.gi("contract_id") or None
+    if not cid:
+        return ("html", layout(c.user, "خطا", '<div class="err">قرارداد الزامی است.</div>'))
+    prod = c.gi("producer_account_id") or None
+    if c.gi("id"):
+        ex("UPDATE invoices SET date=?,number=?,contract_id=?,producer_account_id=?,tranship=?,note=? WHERE id=?",
+           (d, c.g("number") or q("SELECT number FROM invoices WHERE id=?", (c.gi("id"),), one=True)["number"],
+            cid, prod, 1 if c.g("tranship") else 0, c.g("note"), c.gi("id")))
+        calc.recalc_invoice(c.gi("id"))
+        return msg_ok(c, "/invoices/%d" % c.gi("id"), "فاکتور ویرایش شد.")
+    number = c.g("number").strip() or calc.next_invoice_number(d)
+    nid = ex("""INSERT INTO invoices(number,date,contract_id,producer_account_id,tranship,note,created_by)
+                VALUES(?,?,?,?,?,?,?)""",
+             (number, d, cid, prod, 1 if c.g("tranship") else 0, c.g("note"), c.user["id"]))
+    # انتقال تانکرهای انتخاب‌شده (اگر از صفحه تانکرها آمده باشد)
+    for iid in c.form.get("item_ids", "").split(","):
+        if iid.strip().isdigit():
+            ex("UPDATE items SET invoice_id=?, producer_account_id=? WHERE id=?",
+               (nid, prod, int(iid)))
+            calc.apply_costs(int(iid))
+    return msg_ok(c, "/invoices/%d" % nid, "فاکتور ساخته شد.")
+
+
+def h_invoice_view(c, iid):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    if u["role"] == "producer":
+        return ("html", layout(u, "دسترسی", '<div class="err">دسترسی به این فاکتور ندارید.</div>'))
+    inv = q("SELECT * FROM invoices WHERE id=?", (int(iid),), one=True)
+    if not inv:
+        return ("html", layout(u, "یافت نشد", '<div class="err">فاکتور وجود ندارد.</div>'))
+    items = q("SELECT * FROM items WHERE invoice_id=? ORDER BY id", (inv["id"],))
+    irows = []
+    for it in items:
+        t = calc.item_totals(it["id"])
+        irows.append(dict(id=it["id"], date=it["date"], plate=esc(it["plate"]), driver=esc(it["driver_name"]),
+                          prod=esc(prod_name(it["product_id"])), wb=money(it["waybill_weight"]),
+                          w=money(it["product_weight"]), lit=money(it["liters"]),
+                          afn=money(t["afn_customer"]), usd=money(t["usd_customer"]),
+                          ph=money(t["phys_kg"]),
+                          link='<a href="/items/%d">%s</a>' % (it["id"], esc(it["waybill_no"] or it["id"]))))
+    tbl = rows_to_table(irows, [("link", "بارنامه", "", True), ("date", "تاریخ"), ("plate", "ترانزیت"),
+                                ("driver", "راننده"), ("prod", "نوع بار"), ("wb", "وزن بارنامه", "num"),
+                                ("w", "وزن محصولی", "num"), ("lit", "لیتراژ", "num"),
+                                ("afn", "هزینه مشتری", "num"), ("usd", "دالری", "num"),
+                                ("ph", "جنسی (کیلو)", "num")], empty="تانکری به این فاکتور وصل نیست.")
+    head = ('<div class="grid">'
+            '<div class="kpi"><span class="mut">تعداد تانکر</span><b>%s</b></div>'
+            '<div class="kpi"><span class="mut">وزن محصولی (کیلو)</span><b>%s</b></div>'
+            '<div class="kpi"><span class="mut">هزینه مشتری (افغانی)</span><b>%s</b></div>'
+            '<div class="kpi"><span class="mut">هزینه مشتری (دالری)</span><b>%s</b></div>'
+            '<div class="kpi"><span class="mut">هزینه محصول‌کننده (افغانی)</span><b>%s</b></div>'
+            '<div class="kpi"><span class="mut">بدهی جنسی (کیلو)</span><b>%s</b></div></div>'
+            % (len(items), money(inv["total_kg"]), money(inv["total_afn_customer"]),
+               money(inv["total_usd_customer"]), money(inv["total_afn_producer"]), money(inv["total_phys_kg"])))
+    info = ('<p class="mut">تاریخ: %s | قرارداد: %s | محصول‌کننده: %s %s</p>'
+            % (esc(inv["date"]), esc(contract_name(inv["contract_id"])),
+               esc(acc_name(inv["producer_account_id"])),
+               "| <span class='pill y'>ترانشیپ دارد</span>" if inv["tranship"] else ""))
+    exp_rows = [dict(d=esc(e["date"] or ""), t=esc(cost_name(e["cost_type_id"])),
+                     side="مشتری" if e["side"] == "customer" else "محصول‌کننده",
+                     afn=money(e["amount_afn"]), usd=money(e["amount_usd"]), note=esc(e["note"] or ""),
+                     act='<form method="post" action="/invoices/expense/delete" style="display:inline">'
+                         '<input type="hidden" name="id" value="%d"><input type="hidden" name="invoice_id" value="%d">'
+                         '<button class="btn sm red">حذف</button></form>' % (e["id"], inv["id"]))
+                for e in q("SELECT * FROM invoice_expenses WHERE invoice_id=?", (inv["id"],))]
+    exp = ('<div class="card"><h2>مصارف متفرقه فاکتور (مستقل از تانکر)</h2>'
+           + rows_to_table(exp_rows, [("d", "تاریخ"), ("t", "نوع"), ("side", "سمت"), ("afn", "افغانی", "num"),
+                                      ("usd", "دالری", "num"), ("note", "توضیح"), ("act", "", "", True)],
+                           empty="مصرف متفرقه‌ای ثبت نشده.")
+           + (frm("/invoices/expense/save", [
+               '<input type="hidden" name="invoice_id" value="%d">' % inv["id"],
+               datef("date", "تاریخ"),
+               sel("cost_type_id", "نوع هزینه", [(r["id"], r["name"]) for r in
+                                                 q("SELECT * FROM cost_types WHERE active=1 ORDER BY sort,id")]),
+               sel("side", "سمت", [("customer", "مشتری"), ("producer", "محصول‌کننده")], "customer"),
+               num("amount_afn", "مبلغ افغانی"), num("amount_usd", "مبلغ دالری"),
+               txt("note", "توضیح")], "افزودن مصرف", hidden=None) if can(u, "invoice") else "")
+           + "</div>")
+    tr_rows = [dict(d=esc(t["date"] or ""), p=esc(t["plate"] or ""), dr=esc(t["driver_name"] or ""),
+                    ph=esc(t["driver_phone"] or ""), w=money(t["weight"]))
+               for t in q("SELECT * FROM tranships WHERE invoice_id=?", (inv["id"],))]
+    trans = ""
+    if inv["tranship"] or tr_rows:
+        trans = ('<div class="card"><h2>ترانشیپ</h2>'
+                 + rows_to_table(tr_rows, [("d", "تاریخ ترانشیپ"), ("p", "شماره موتر"), ("dr", "دریور"),
+                                           ("ph", "شماره تماس"), ("w", "وزن", "num")])
+                 + (frm("/invoices/tranship/save", ['<input type="hidden" name="invoice_id" value="%d">' % inv["id"],
+                                                    datef("date", "تاریخ ترانشیپ"), txt("plate", "شماره موتر"),
+                                                    txt("driver_name", "اسم دریور"), txt("driver_phone", "شماره تماس"),
+                                                    num("weight", "وزن (کیلو)")], "افزودن ترانشیپ")
+                    if can(u, "invoice") else "") + "</div>")
+    acts = ""
+    if can(u, "invoice"):
+        acts = ('<div class="actions"><a class="btn" href="/items/new?invoice_id=%d">افزودن تانکر به این فاکتور</a>'
+                '<a class="btn gray" href="/invoices/edit/%d">ویرایش فاکتور</a>'
+                '<a class="btn gray" href="/journal/new?invoice_id=%d">ثبت دریافتی برای این فاکتور</a></div>'
+                % (inv["id"], inv["id"], inv["id"]))
+    body = ('<h1>فاکتور %s</h1>%s%s%s<div class="card"><h2>تانکرها</h2>%s</div>%s%s%s'
+            % (esc(inv["number"]), info, head, acts, tbl, exp, trans,
+               '<p class="mut">%s</p>' % esc(inv["note"] or "")))
+    return ("html", layout(u, inv["number"], body, "/invoices", c.query.get("msg")))
+
+
+def prod_name(pid):
+    if not pid:
+        return "—"
+    r = q("SELECT name FROM products WHERE id=?", (pid,), one=True)
+    return r["name"] if r else "—"
+
+
+def cost_name(cid):
+    if not cid:
+        return "—"
+    r = q("SELECT name FROM cost_types WHERE id=?", (cid,), one=True)
+    return r["name"] if r else "—"
+
+
+def h_invoice_expense_save(c):
+    r = need(c.user, "invoice")
+    if r:
+        return r
+    ex("""INSERT INTO invoice_expenses(invoice_id,date,cost_type_id,side,amount_afn,amount_usd,note)
+          VALUES(?,?,?,?,?,?,?)""",
+       (c.gi("invoice_id"), J.fmt(c.gj("date")), c.gi("cost_type_id") or None, c.g("side"),
+        c.gf("amount_afn"), c.gf("amount_usd"), c.g("note")))
+    calc.recalc_invoice(c.gi("invoice_id"))
+    return msg_ok(c, "/invoices/%d" % c.gi("invoice_id"), "مصرف متفرقه ثبت شد.")
+
+
+def h_invoice_expense_delete(c):
+    r = need(c.user, "invoice")
+    if r:
+        return r
+    ex("DELETE FROM invoice_expenses WHERE id=?", (c.gi("id"),))
+    calc.recalc_invoice(c.gi("invoice_id"))
+    return msg_ok(c, "/invoices/%d" % c.gi("invoice_id"), "حذف شد.")
+
+
+def h_tranship_save(c):
+    r = need(c.user, "invoice")
+    if r:
+        return r
+    ex("INSERT INTO tranships(invoice_id,date,plate,driver_name,driver_phone,weight) VALUES(?,?,?,?,?,?)",
+       (c.gi("invoice_id"), J.fmt(c.gj("date")), c.g("plate"), c.g("driver_name"),
+        c.g("driver_phone"), c.gf("weight")))
+    calc.recalc_invoice(c.gi("invoice_id"))
+    return msg_ok(c, "/invoices/%d" % c.gi("invoice_id"), "ترانشیپ ثبت شد.")
+
+
+# ---------------- تانکرها ----------------
+def h_items(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    where, args = [], []
+    if c.query.get("invoice_id"):
+        where.append("invoice_id=?")
+        args.append(int(c.query["invoice_id"]))
+    if c.query.get("free"):
+        where.append("invoice_id IS NULL")
+    if u["role"] == "producer" and u["account_id"]:
+        where.append("producer_account_id=?")
+        args.append(u["account_id"])
+    sql = "SELECT * FROM items" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY date DESC, id DESC"
+    rows = []
+    for it in q(sql, tuple(args)):
+        t = calc.item_totals(it["id"])
+        rows.append(dict(chk='<input type="checkbox" name="ids" value="%d" form="bulk" style="width:auto">' % it["id"],
+                         link='<a href="/items/%d">%s</a>' % (it["id"], esc(it["waybill_no"] or it["id"])),
+                         date=it["date"], plate=esc(it["plate"]), driver=esc(it["driver_name"]),
+                         prod=esc(prod_name(it["product_id"])), w=money(it["product_weight"]),
+                         inv=esc(q("SELECT number FROM invoices WHERE id=?", (it["invoice_id"],), one=True)["number"]
+                                 if it["invoice_id"] else "—"),
+                         afn=money(t["afn_customer"]), ph=money(t["phys_kg"])))
+    tbl = rows_to_table(rows, [("chk", "", "", True), ("link", "بارنامه", "", True), ("date", "تاریخ"),
+                               ("plate", "ترانزیت"), ("driver", "راننده"), ("prod", "نوع بار"),
+                               ("w", "وزن محصولی", "num"), ("inv", "فاکتور"), ("afn", "هزینه مشتری", "num"),
+                               ("ph", "جنسی (کیلو)", "num")])
+    bulk = ""
+    if can(u, "item") or can(u, "invoice"):
+        bulk = ('<form id="bulk" method="post" action="/items/bulk" class="actions">'
+                '<input type="hidden" name="invoice_id" value="%s">'
+                '<span class="mut">تانکرهای انتخاب‌شده:</span>'
+                '<select name="action" style="width:auto"><option value="move">انتقال به فاکتور</option>'
+                '<option value="free">برداشتن از فاکتور</option>'
+                '<option value="delete">حذف</option></select>'
+                '<select name="target" style="width:auto">%s</select>'
+                '<button class="btn">اجرا</button></form>'
+                % (esc(c.query.get("invoice_id", "")),
+                   "".join('<option value="%d">%s</option>' % (r["id"], esc(r["number"]))
+                           for r in q("SELECT id,number FROM invoices ORDER BY id DESC LIMIT 200"))))
+    body = ('<h1>تانکرها</h1>'
+            '<div class="tabs"><a class="%s" href="/items">همه</a><a class="%s" href="/items?free=1">بدون فاکتور</a></div>'
+            % ("on" if not c.query.get("free") else "", "on" if c.query.get("free") else "")
+            + tbl + bulk
+            + ('<div class="actions"><a class="btn" href="/items/new">ثبت تانکر</a>'
+               '<a class="btn gray" href="/items/import">ورود گروهی از اکسل/CSV</a>'
+               '<a class="btn gray" href="/items/template.csv">دانلود قالب</a></div>' if can(u, "item") else ""))
+    return ("html", layout(u, "تانکرها", body, "/items", c.query.get("msg")))
+
+
+def item_form(it=None, invoice_id=None):
+    it = it or {}
+    inv_id = it.get("invoice_id") or invoice_id or ""
+    inv_opts = [("", "— بدون فاکتور (ثبت از مرز) —")] + [
+        (r["id"], "%s — %s" % (r["number"], acc_name(r["producer_account_id"]) or "بدون محصول‌کننده"))
+        for r in q("SELECT * FROM invoices ORDER BY id DESC LIMIT 200")]
+    return frm("/items/save", [
+        sel("invoice_id", "فاکتور", inv_opts, inv_id, hint="ثبت‌کننده مرز می‌تواند خالی بگذارد؛ بعداً به فاکتور منتقل می‌شود."),
+        datef("date", "تاریخ", it.get("date") and J.parse(it["date"])),
+        txt("inquiry_no", "شماره استعلام", it.get("inquiry_no", "")),
+        txt("waybill_no", "شماره بارنامه", it.get("waybill_no", "")),
+        txt("driver_name", "راننده", it.get("driver_name", "")),
+        txt("driver_phone", "شماره تماس راننده", it.get("driver_phone", "")),
+        txt("plate", "ترانزیت (شماره موتر)", it.get("plate", "")),
+        sel("product_id", "نوع بار", [(r["id"], r["name"]) for r in q("SELECT * FROM products WHERE active=1")],
+            it.get("product_id"), True),
+        sel("port_id", "بندر", [(r["id"], r["name"]) for r in q("SELECT * FROM ports WHERE active=1")],
+            it.get("port_id"), True),
+        sel("license_id", "جواز محصولی", [("", "—")] + [(r["id"], r["name"]) for r in q("SELECT * FROM licenses")],
+            it.get("license_id")),
+        sel("cargo_owner_id", "مالک بار (مشتری)", [("", "—")] + account_options(["customer"]),
+            it.get("cargo_owner_id")),
+        sel("producer_account_id", "محصول‌کننده", [("", "—")] + account_options(["producer"]),
+            it.get("producer_account_id")),
+        num("waybill_weight", "وزن بارنامه (کیلو)", it.get("waybill_weight", 0), True),
+        num("product_weight", "وزن محصولی (کیلو)", it.get("product_weight", 0), True,
+            hint="۲۵۰۰۰ کیلو = ۲۵.۰۰۰ تن"),
+        num("liters", "لیتراژ", it.get("liters", 0), hint="خالی = برابر وزن"),
+        txt("origin", "مبدا", it.get("origin", "")),
+        num("usd_rate", "نرخ ارز روز (افغانی/دالر)", it.get("usd_rate", 0),
+            hint="خالی = از جدول نرخ ارز همان روز"),
+        chk("cargo_is_customer", "بار مال مشتری است (اختلاف وزن حساب نمی‌شود)",
+            bool(it.get("cargo_is_customer", 1))),
+        chk("charge_on_waybill", "همه هزینه‌ها روی وزن بارنامه محاسبه شود",
+            bool(it.get("charge_on_waybill", 0))),
+        txt("note", "شرح", it.get("note", "")),
+    ], hidden={"id": it.get("id", "")})
+
+
+def h_item_new(c):
+    r = need(c.user, "item")
+    return r or ("html", layout(c.user, "ثبت تانکر", '<h1>ثبت تانکر</h1><div class="card">%s</div>'
+                                % item_form(invoice_id=c.query.get("invoice_id")), "/items"))
+
+
+def h_item_edit(c, iid):
+    r = need(c.user, "item")
+    if r:
+        return r
+    it = dict(q("SELECT * FROM items WHERE id=?", (int(iid),), one=True))
+    return ("html", layout(c.user, "ویرایش تانکر", '<h1>ویرایش تانکر</h1><div class="card">%s</div>'
+                           % item_form(it), "/items"))
+
+
+def h_item_save(c):
+    r = need(c.user, "item")
+    if r:
+        return r
+    d = J.fmt(c.gj("date"))
+    inv_id = c.gi("invoice_id") or None
+    prod = c.gi("producer_account_id") or None
+    if inv_id and not prod:
+        row = q("SELECT producer_account_id FROM invoices WHERE id=?", (inv_id,), one=True)
+        prod = row["producer_account_id"] if row else None
+    args = (inv_id, d, c.g("inquiry_no"), c.g("waybill_no"), c.g("driver_name"), c.g("driver_phone"),
+            c.g("plate"), c.gi("product_id") or None, c.gi("port_id") or None, c.gi("license_id") or None,
+            c.gi("cargo_owner_id") or None, prod, c.gf("waybill_weight"), c.gf("product_weight"),
+            c.gf("liters"), c.g("origin"), 1 if c.g("cargo_is_customer") else 0,
+            1 if c.g("charge_on_waybill") else 0, c.gf("usd_rate"), c.g("note"))
+    if c.gi("id"):
+        ex("""UPDATE items SET invoice_id=?,date=?,inquiry_no=?,waybill_no=?,driver_name=?,driver_phone=?,
+              plate=?,product_id=?,port_id=?,license_id=?,cargo_owner_id=?,producer_account_id=?,
+              waybill_weight=?,product_weight=?,liters=?,origin=?,cargo_is_customer=?,charge_on_waybill=?,
+              usd_rate=?,note=? WHERE id=?""", args + (c.gi("id"),))
+        calc.apply_costs(c.gi("id"))
+        return msg_ok(c, "/items/%d" % c.gi("id"), "تانکر ویرایش و هزینه‌ها بازمحاسبه شد.")
+    nid = ex("""INSERT INTO items(invoice_id,date,inquiry_no,waybill_no,driver_name,driver_phone,plate,
+                product_id,port_id,license_id,cargo_owner_id,producer_account_id,waybill_weight,
+                product_weight,liters,origin,cargo_is_customer,charge_on_waybill,usd_rate,note,created_by)
+                VALUES(""" + ",".join("?" * 21) + ")", args + (c.user["id"],))
+    if not c.gf("liters"):
+        ex("UPDATE items SET liters=? WHERE id=?", (c.gf("product_weight"), nid))
+    calc.apply_costs(nid)
+    return msg_ok(c, "/items/%d" % nid, "تانکر ثبت شد.")
+
+
+def h_item_view(c, iid):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    it = q("SELECT * FROM items WHERE id=?", (int(iid),), one=True)
+    if not it:
+        return ("html", layout(u, "یافت نشد", '<div class="err">تانکر وجود ندارد.</div>'))
+    if u["role"] == "producer" and u["account_id"] and it["producer_account_id"] != u["account_id"]:
+        return ("html", layout(u, "دسترسی", '<div class="err">این تانکر مربوط شما نیست.</div>'))
+    t = calc.item_totals(it["id"])
+    info = ('<p class="mut">تاریخ %s | راننده %s | ترانزیت %s | بارنامه %s | فاکتور %s | مبدا %s</p>'
+            % (esc(it["date"]), esc(it["driver_name"] or "—"), esc(it["plate"] or "—"),
+               esc(it["waybill_no"] or "—"), esc(q("SELECT number FROM invoices WHERE id=?",
+                                                    (it["invoice_id"],), one=True)["number"] if it["invoice_id"] else "بدون فاکتور"),
+               esc(it["origin"] or "—")))
+    kpis = ('<div class="grid"><div class="kpi"><span class="mut">وزن بارنامه</span><b>%s</b></div>'
+            '<div class="kpi"><span class="mut">وزن محصولی</span><b>%s</b></div>'
+            '<div class="kpi"><span class="mut">لیتراژ</span><b>%s</b></div>'
+            '<div class="kpi"><span class="mut">مبنای محاسبه</span><b style="font-size:14px">%s</b></div>'
+            '<div class="kpi"><span class="mut">هزینه مشتری (افغانی)</span><b>%s</b></div>'
+            '<div class="kpi"><span class="mut">بدهی جنسی</span><b>%s کیلو</b></div></div>'
+            % (money(it["waybill_weight"]), money(it["product_weight"]), money(it["liters"]),
+               "وزن بارنامه" if it["charge_on_waybill"] else "وزن محصولی",
+               money(t["afn_customer"]), money(t["phys_kg"])))
+    costs = q("""SELECT ic.*, ct.name, ct.currency, ct.is_auto FROM item_costs ic
+                 JOIN cost_types ct ON ct.id=ic.cost_type_id WHERE ic.item_id=? ORDER BY ct.sort, ic.id""",
+              (it["id"],))
+    can_edit = can(u, "cost")
+    def cost_table(side, title):
+        rows = [r for r in costs if r["side"] == side]
+        if not rows:
+            return '<p class="mut">ردیفی نیست.</p>'
+        out = ['<div class="scroll"><table><thead><tr><th>هزینه</th><th>افغانی</th><th>دالری</th>'
+               '<th>کیلو (جنسی)</th><th>وضعیت</th></tr></thead><tbody>']
+        for r in rows:
+            if can_edit:
+                out.append('<tr><td>%s</td>'
+                           '<td><input class="num" name="afn_%d" value="%s" style="width:120px"></td>'
+                           '<td><input class="num" name="usd_%d" value="%s" style="width:100px"></td>'
+                           '<td><input class="num" name="kg_%d" value="%s" style="width:100px"></td>'
+                           '<td>%s</td></tr>'
+                           % (esc(r["name"]), r["id"], r["amount_afn"], r["id"], r["amount_usd"],
+                              r["id"], r["qty_kg"],
+                              "<span class='pill r'>دستی</span>" if r["manual"] else "<span class='pill'>خودکار</span>"))
+            else:
+                out.append('<tr><td>%s</td><td class="num">%s</td><td class="num">%s</td>'
+                           '<td class="num">%s</td><td>%s</td></tr>'
+                           % (esc(r["name"]), money(r["amount_afn"]), money(r["amount_usd"]),
+                              money(r["qty_kg"]),
+                              "<span class='pill r'>دستی</span>" if r["manual"] else "<span class='pill'>خودکار</span>"))
+        tot_afn = sum(r["amount_afn"] for r in rows)
+        tot_usd = sum(r["amount_usd"] for r in rows)
+        tot_kg = sum(r["qty_kg"] for r in rows)
+        out.append('</tbody><tfoot><tr><td>مجموع %s</td><td class="num">%s</td><td class="num">%s</td>'
+                   '<td class="num">%s</td><td></td></tr></tfoot></table></div>'
+                   % (title, money(tot_afn), money(tot_usd), money(tot_kg)))
+        return "".join(out)
+
+    if can_edit:
+        tbl = ('<form method="post" action="/items/costs/save">'
+               '<input type="hidden" name="item_id" value="%d">'
+               '<h2>هزینه‌های سمت مشتری</h2>%s<h2>هزینه‌های سمت محصول‌کننده</h2>%s'
+               '<div class="actions"><button class="btn">ذخیره هزینه‌ها</button>'
+               '<a class="btn gray" href="/items/%d/recalc">بازمحاسبه خودکار</a>'
+               '<a class="btn gray" href="/items/edit/%d">ویرایش مشخصات تانکر</a></div></form>'
+               % (it["id"], cost_table("customer", "مشتری"), cost_table("producer", "محصول‌کننده"),
+                  it["id"], it["id"]))
+    else:
+        tbl = ('<div class="card"><h2>هزینه‌های سمت مشتری</h2>%s<h2>هزینه‌های سمت محصول‌کننده</h2>%s</div>'
+               % (cost_table("customer", "مشتری"), cost_table("producer", "محصول‌کننده")))
+    body = '<h1>تانکر %s</h1>%s%s<div class="card">%s</div>' % (esc(it["waybill_no"] or it["id"]), info, kpis, tbl)
+    return ("html", layout(u, "تانکر", body, "/items", c.query.get("msg")))
+
+
+def h_item_costs_save(c):
+    r = need(c.user, "cost")
+    if r:
+        return r
+    iid = c.gi("item_id")
+    for k, v in c.form.items():
+        if k.startswith("afn_"):
+            cid = int(k[4:])
+            afn = c.gf(k)
+            usd = c.gf("usd_%d" % cid)
+            kg = c.gf("kg_%d" % cid)
+            ex("UPDATE item_costs SET amount_afn=?,amount_usd=?,qty_kg=?,manual=1 WHERE id=?",
+               (afn, usd, kg, cid))
+    calc.recalc_invoice(q("SELECT invoice_id FROM items WHERE id=?", (iid,), one=True)["invoice_id"])
+    return msg_ok(c, "/items/%d" % iid, "هزینه‌ها ذخیره شد.")
+
+
+def h_item_recalc(c, iid):
+    r = need(c.user, "cost")
+    if r:
+        return r
+    ex("DELETE FROM item_costs WHERE item_id=?", (int(iid),))
+    calc.apply_costs(int(iid))
+    return msg_ok(c, "/items/%s" % iid, "همه هزینه‌ها از نو محاسبه شد.")
+
+
+def h_items_bulk(c):
+    u = c.user
+    if not can(u, "item") and not can(u, "invoice"):
+        return need(u, "item")
+    ids = [int(x) for x in c.form.get("ids", "").split(",") if x.strip().isdigit()]
+    if not ids:
+        return msg_ok(c, "/items", "هیچ تانکری انتخاب نشده بود.")
+    action = c.g("action")
+    for iid in ids:
+        if action == "delete" and can(u, "delete"):
+            ex("DELETE FROM item_costs WHERE item_id=?", (iid,))
+            ex("DELETE FROM items WHERE id=?", (iid,))
+        elif action == "move":
+            ex("UPDATE items SET invoice_id=? WHERE id=?", (c.gi("target") or None, iid))
+            calc.apply_costs(iid)
+        elif action == "free":
+            ex("UPDATE items SET invoice_id=NULL WHERE id=?", (iid,))
+            calc.apply_costs(iid)
+    return msg_ok(c, "/items", "عملیات روی %d تانکر انجام شد." % len(ids))
+
+
+# ---------------- قراردادها ----------------
+def h_contracts(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    rows = []
+    for r in q("SELECT * FROM contracts ORDER BY id DESC"):
+        bal = contract_balance(r["id"])
+        rows.append(dict(name='<a href="/reports/contract?contract_id=%d">%s</a>' % (r["id"], esc(r["name"])),
+                         party=esc(acc_name(r["party_account_id"])),
+                         ct=esc(CALC_TYPES.get(r["calc_type"], r["calc_type"])),
+                         afn=money(bal["afn"]), usd=money(bal["usd"]),
+                         st="<span class='pill r'>بسته</span>" if r["closed"] else "<span class='pill g'>باز</span>",
+                         act='<a class="btn sm gray" href="/contracts/edit/%d">ویرایش</a>' % r["id"]))
+    body = ('<h1>قراردادها</h1><div class="tabs"><a href="/accounts">حساب‌ها</a>'
+            '<a class="on" href="/contracts">قراردادها</a></div>'
+            + rows_to_table(rows, [("name", "نام قرارداد"), ("party", "طرف قرارداد"), ("ct", "نوع محاسبه"),
+                                   ("afn", "مانده افغانی", "num"), ("usd", "مانده دالری", "num"),
+                                   ("st", "وضعیت", "", True), ("act", "", "", True)])
+            + ('<div class="actions"><a class="btn" href="/contracts/new">قرارداد جدید</a></div>'
+               if can(u, "masters") else ""))
+    return ("html", layout(u, "قراردادها", body, "/contracts", c.query.get("msg")))
+
+
+def contract_balance(cid):
+    con = q("SELECT * FROM contracts WHERE id=?", (cid,), one=True)
+    if not con:
+        return {"afn": 0, "usd": 0}
+    inv = q("""SELECT COALESCE(SUM(total_afn_customer),0) afn, COALESCE(SUM(total_usd_customer),0) usd
+               FROM invoices WHERE contract_id=?""", (cid,), one=True)
+    pay = q("""SELECT COALESCE(SUM(amount_afn),0) afn, COALESCE(SUM(amount_usd),0) usd FROM journal
+               WHERE contract_id=? AND credit_account_id=?""", (cid, con["party_account_id"]), one=True)
+    return {"afn": inv["afn"] - pay["afn"], "usd": inv["usd"] - pay["usd"]}
+
+
+def contract_form(ct=None):
+    ct = ct or {}
+    return frm("/contracts/save", [
+        txt("name", "نام قرارداد", ct.get("name", ""), True),
+        sel("party_account_id", "طرف قرارداد", account_options(["customer"]), ct.get("party_account_id"), True),
+        sel("calc_type", "نوع محاسبه", list(CALC_TYPES.items()), ct.get("calc_type", "by_cost"), True,
+            "۱) به اساس هزینه  ۲) فی تن  ۳) تبدیل به دالر به نرخ روز"),
+        num("cost_per_ton_usd", "هزینه فی تن (دالری)", ct.get("cost_per_ton_usd", 0)),
+        num("cost_per_ton_afn", "هزینه فی تن (افغانی)", ct.get("cost_per_ton_afn", 0)),
+        num("freight_afn_per_kg", "کرایه افغانی فی کیلو", ct.get("freight_afn_per_kg", 0)),
+        num("freight_usd_per_kg", "کرایه دالری فی کیلو", ct.get("freight_usd_per_kg", 0)),
+        num("license_comm_per_kg", "کمیسیون جواز فی کیلو", ct.get("license_comm_per_kg", 0)),
+        num("barchalan_comm", "کمیسیون بارچالان", ct.get("barchalan_comm", 0)),
+        num("sarraf_comm", "کمیسیون صراف (فی ۱۰۰٬۰۰۰ افغانی)", ct.get("sarraf_comm", 0)),
+        num("misc_afn", "متفرقه افغانی", ct.get("misc_afn", 0)),
+        num("misc_usd", "متفرقه دالری", ct.get("misc_usd", 0)),
+        num("escort", "اسکورت (پیش‌فرض)", ct.get("escort", 0)),
+        num("bascule", "باسکول (پیش‌فرض)", ct.get("bascule", 0)),
+        txt("note", "شرح", ct.get("note", "")),
+    ], hidden={"id": ct.get("id", "")})
+
+
+def h_contract_new(c):
+    r = need(c.user, "masters")
+    return r or ("html", layout(c.user, "قرارداد جدید", '<h1>قرارداد جدید</h1><div class="card">%s</div>'
+                                % contract_form(), "/contracts"))
+
+
+def h_contract_edit(c, cid):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    ct = dict(q("SELECT * FROM contracts WHERE id=?", (int(cid),), one=True))
+    bal = contract_balance(ct["id"])
+    warn = ""
+    if abs(bal["afn"]) > 0.5 or abs(bal["usd"]) > 0.5:
+        warn = ('<div class="warn">مانده این قرارداد صفر نیست (افغانی %s / دالری %s) — بستن مجاز نیست.</div>'
+                % (money(bal["afn"]), money(bal["usd"])))
+    body = ('<h1>ویرایش قرارداد</h1>%s<div class="card">%s</div>' % (warn, contract_form(ct))
+            + ('<div class="card"><h2>بستن قرارداد</h2><form method="post" action="/contracts/close">'
+               '<input type="hidden" name="id" value="%d"><p class="mut">آیا مطمئن هستید؟ قرارداد بسته در '
+               'گزارش‌ها نمایش داده نمی‌شود.</p><button class="btn red">بستن قرارداد</button></form></div>' % ct["id"]
+               if not ct["closed"] else ""))
+    return ("html", layout(c.user, "قرارداد", body, "/contracts"))
+
+
+def h_contract_save(c):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    args = (c.g("name"), c.gi("party_account_id"), c.g("calc_type"), c.gf("cost_per_ton_usd"),
+            c.gf("cost_per_ton_afn"), c.gf("freight_afn_per_kg"), c.gf("freight_usd_per_kg"),
+            c.gf("license_comm_per_kg"), c.gf("barchalan_comm"), c.gf("sarraf_comm"),
+            c.gf("misc_afn"), c.gf("misc_usd"), c.gf("escort"), c.gf("bascule"), c.g("note"))
+    if c.gi("id"):
+        ex("""UPDATE contracts SET name=?,party_account_id=?,calc_type=?,cost_per_ton_usd=?,cost_per_ton_afn=?,
+              freight_afn_per_kg=?,freight_usd_per_kg=?,license_comm_per_kg=?,barchalan_comm=?,sarraf_comm=?,
+              misc_afn=?,misc_usd=?,escort=?,bascule=?,note=? WHERE id=?""", args + (c.gi("id"),))
+    else:
+        ex("""INSERT INTO contracts(name,party_account_id,calc_type,cost_per_ton_usd,cost_per_ton_afn,
+              freight_afn_per_kg,freight_usd_per_kg,license_comm_per_kg,barchalan_comm,sarraf_comm,
+              misc_afn,misc_usd,escort,bascule,note) VALUES(""" + ",".join("?" * 15) + ")", args)
+    return msg_ok(c, "/contracts", "قرارداد ذخیره شد.")
+
+
+def h_contract_close(c):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    bal = contract_balance(c.gi("id"))
+    if abs(bal["afn"]) > 0.5 or abs(bal["usd"]) > 0.5:
+        return ("html", layout(c.user, "خطا", '<div class="err">مانده قرارداد صفر نیست؛ بستن مجاز نیست.</div>'))
+    ex("UPDATE contracts SET closed=1 WHERE id=?", (c.gi("id"),))
+    return msg_ok(c, "/contracts", "قرارداد بسته شد.")
+
+
+# ---------------- روزنامه ----------------
+def h_journal(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    rows = []
+    fr = c.query.get("from_", "")
+    to = c.query.get("to", "")
+    sql = "SELECT * FROM journal"
+    args = []
+    if fr and to:
+        sql += " WHERE date BETWEEN ? AND ?"
+        args = [fr, to]
+    for r in q(sql + " ORDER BY date DESC, id DESC LIMIT 500", tuple(args)):
+        rows.append(dict(date=r["date"], note=esc(r["note"] or ""),
+                         dr=esc(acc_name(r["debit_account_id"])), cr=esc(acc_name(r["credit_account_id"])),
+                         afn=money(r["amount_afn"]), usd=money(r["amount_usd"]),
+                         con=esc(contract_name(r["contract_id"])),
+                         inv=esc(q("SELECT number FROM invoices WHERE id=?", (r["invoice_id"],), one=True)["number"]
+                                 if r["invoice_id"] else "—")))
+    body = ('<h1>روزنامه</h1>' + rows_to_table(
+        rows, [("date", "تاریخ"), ("note", "شرح"), ("dr", "بدهکار"), ("cr", "بستانکار"),
+               ("afn", "مبلغ افغانی", "num"), ("usd", "مبلغ دالری", "num"), ("con", "قرارداد"), ("inv", "فاکتور")])
+        + ('<div class="actions"><a class="btn" href="/journal/new">ثبت ردیف جدید</a></div>'
+           if can(u, "journal") else ""))
+    return ("html", layout(u, "روزنامه", body, "/journal", c.query.get("msg")))
+
+
+def h_journal_new(c):
+    r = need(c.user, "journal")
+    if r:
+        return r
+    inv_opts = [("", "—")] + [(x["id"], x["number"]) for x in q("SELECT id,number FROM invoices ORDER BY id DESC LIMIT 200")]
+    con_opts = [("", "—")] + [(x["id"], x["name"]) for x in q("SELECT id,name FROM contracts WHERE closed=0 ORDER BY name")]
+    body = ('<h1>ثبت ردیف روزنامه</h1><div class="card">%s</div>'
+            % frm("/journal/save", [
+                datef("date", "تاریخ"),
+                txt("note", "شرح"),
+                sel("debit_account_id", "حساب بدهکار", account_options(), c.query.get("debit"), True),
+                sel("credit_account_id", "حساب بستانکار", account_options(), c.query.get("credit"), True),
+                num("amount_afn", "مبلغ افغانی"), num("amount_usd", "مبلغ دالری"),
+                sel("contract_id", "قرارداد", con_opts, c.query.get("contract_id")),
+                sel("invoice_id", "فاکتور", inv_opts, c.query.get("invoice_id")),
+            ]))
+    return ("html", layout(c.user, "روزنامه جدید", body, "/journal"))
+
+
+def h_journal_save(c):
+    r = need(c.user, "journal")
+    if r:
+        return r
+    if c.gi("debit_account_id") == c.gi("credit_account_id"):
+        return ("html", layout(c.user, "خطا", '<div class="err">حساب بدهکار و بستانکار نباید یکی باشد.</div>'))
+    ex("""INSERT INTO journal(date,note,debit_account_id,credit_account_id,amount_afn,amount_usd,
+          contract_id,invoice_id,created_by) VALUES(?,?,?,?,?,?,?,?,?)""",
+       (J.fmt(c.gj("date")), c.g("note"), c.gi("debit_account_id"), c.gi("credit_account_id"),
+        c.gf("amount_afn"), c.gf("amount_usd"), c.gi("contract_id") or None, c.gi("invoice_id") or None,
+        c.user["id"]))
+    return msg_ok(c, "/journal", "ردیف روزنامه ثبت شد.")
+
+
+# ---------------- رسیدات جنسی ----------------
+def h_oil(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    rows = [dict(date=r["date"], note=esc(r["note"] or ""), dr=esc(acc_name(r["debit_account_id"])),
+                 cr=esc(acc_name(r["credit_account_id"])), kg=money(r["qty_kg"]),
+                 con=esc(contract_name(r["contract_id"])))
+            for r in q("SELECT * FROM oil_receipts ORDER BY date DESC, id DESC LIMIT 300")]
+    body = ('<h1>رسیدات فیصدی مواد نفت (جنسی)</h1><p class="mut">بستانکار = حسابی که جنس می‌دهد '
+            '(مشتری)؛ بدهکار = حسابی که جنس می‌گیرد.</p>'
+            + rows_to_table(rows, [("date", "تاریخ"), ("note", "شرح"), ("dr", "بدهکار"), ("cr", "بستانکار"),
+                                   ("kg", "مقدار تحویل‌شده (کیلو)", "num"), ("con", "قرارداد")])
+            + ('<div class="card"><h2>ثبت رسید جنسی</h2>' + frm("/oil/save", [
+                datef("date", "تاریخ"), txt("note", "شرح"),
+                sel("debit_account_id", "حساب بدهکار (گیرنده جنس)", account_options(), req=True),
+                sel("credit_account_id", "حساب بستانکار (دهنده جنس)", account_options(), req=True),
+                num("qty_kg", "مقدار تحویل‌شده (کیلو)"),
+                sel("contract_id", "قرارداد", [("", "—")] + [(x["id"], x["name"]) for x in
+                                                             q("SELECT id,name FROM contracts ORDER BY name")]),
+                sel("invoice_id", "فاکتور", [("", "—")] + [(x["id"], x["number"]) for x in
+                                                           q("SELECT id,number FROM invoices ORDER BY id DESC LIMIT 200")]),
+            ], "ثبت رسید") + "</div>" if can(u, "oil") else ""))
+    return ("html", layout(u, "رسیدات جنسی", body, "/oil", c.query.get("msg")))
+
+
+def h_oil_save(c):
+    r = need(c.user, "oil")
+    if r:
+        return r
+    ex("""INSERT INTO oil_receipts(date,note,debit_account_id,credit_account_id,qty_kg,contract_id,invoice_id,created_by)
+          VALUES(?,?,?,?,?,?,?,?)""",
+       (J.fmt(c.gj("date")), c.g("note"), c.gi("debit_account_id"), c.gi("credit_account_id"),
+        c.gf("qty_kg"), c.gi("contract_id") or None, c.gi("invoice_id") or None, c.user["id"]))
+    return msg_ok(c, "/oil", "رسید جنسی ثبت شد.")
+
+
+# ---------------- نرخ ارز ----------------
+def h_rates(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    rows = [dict(date=r["date"], rate=money(r["usd_afn"])) for r in
+            q("SELECT * FROM exchange_rates ORDER BY date DESC LIMIT 100")]
+    body = ('<h1>نرخ ارز روز</h1>' + rows_to_table(rows, [("date", "تاریخ"), ("rate", "افغانی به ازای ۱ دالر", "num")])
+            + ('<div class="card"><h2>ثبت/ویرایش نرخ</h2>'
+               + frm("/rates/save", [datef("date", "تاریخ"), num("usd_afn", "نرخ (افغانی)")], "ثبت نرخ") + "</div>"
+               if can(u, "invoice") else ""))
+    return ("html", layout(u, "نرخ ارز", body, "/rates", c.query.get("msg")))
+
+
+def h_rates_save(c):
+    r = need(c.user, "invoice")
+    if r:
+        return r
+    ex("INSERT OR REPLACE INTO exchange_rates(date,usd_afn) VALUES(?,?)",
+       (J.fmt(c.gj("date")), c.gf("usd_afn")))
+    return msg_ok(c, "/rates", "نرخ ثبت شد.")
+
+
+# ---------------- گزارش‌ها ----------------
+def h_reports(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    cards = [
+        ("/reports/contract", "گزارش مالی هر قرارداد", "فاکتورها به عنوان بدهی + دریافتی‌ها، با مانده"),
+        ("/reports/account", "گزارش مالی هر حساب", "گردش حساب مشتری/صرافی/محصول‌کننده"),
+        ("/reports/oil", "بدهی جنسی (فیصدی مواد نفت)", "جنسی بدهکار منهای رسیدات"),
+        ("/reports/balances", "مانده همه حساب‌ها", "به تفکیک مشتری، صرافی، اشخاص"),
+        ("/reports/profit", "مفاد و ضرر ماهانه / سال مالی", "درآمد مشتری منهای هزینه محصول‌کننده"),
+    ]
+    body = '<h1>گزارش‌ها</h1><div class="grid">' + "".join(
+        '<a class="kpi" href="%s" style="text-decoration:none;color:inherit"><b style="font-size:15px">%s</b>'
+        '<span class="mut">%s</span></a>' % (p, esc(t), esc(d)) for p, t, d in cards) + "</div>"
+    return ("html", layout(u, "گزارش‌ها", body, "/reports"))
+
+
+def h_rep_contract(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    opts = [(r["id"], r["name"]) for r in q("SELECT id,name FROM contracts ORDER BY name")]
+    cid = c.gi("contract_id") or (opts[0][0] if opts else 0)
+    con = q("SELECT * FROM contracts WHERE id=?", (cid,), one=True)
+    if not con:
+        return ("html", layout(u, "گزارش قرارداد", '<div class="err">قراردادی موجود نیست.</div>'))
+    party = con["party_account_id"]
+    rows = []
+    for r in q("SELECT * FROM invoices WHERE contract_id=? ORDER BY date", (cid,)):
+        rows.append((J.key(J.parse(r["date"])), r["date"],
+                     'فاکتور %s' % esc(r["number"]), acc_name(party),
+                     r["total_afn_customer"], r["total_usd_customer"], 0, 0))
+    for r in q("SELECT * FROM journal WHERE contract_id=?", (cid,)):
+        if r["credit_account_id"] == party:
+            rows.append((J.key(J.parse(r["date"])), r["date"], 'دریافتی: %s' % esc(r["note"] or ""),
+                         acc_name(r["debit_account_id"]), 0, 0, r["amount_afn"], r["amount_usd"]))
+    rows.sort(key=lambda x: x[0])
+    out, bal_a, bal_u, tot_d_a, tot_d_u, tot_c_a, tot_c_u = [], 0, 0, 0, 0, 0, 0
+    for _, d, t, party_name, da, du, ca, cu in rows:
+        bal_a += da - ca
+        bal_u += du - cu
+        tot_d_a += da
+        tot_d_u += du
+        tot_c_a += ca
+        tot_c_u += cu
+        out.append(dict(date=d, t=t, p=esc(party_name), da=money(da), du=money(du), ca=money(ca), cu=money(cu),
+                        bal="%s / %s" % (money(bal_a), money(bal_u))))
+    body = ('<h1>گزارش مالی قرارداد «%s»</h1>'
+            '<div class="card"><form method="get" class="actions">'
+            '<select name="contract_id" style="width:auto">%s</select>'
+            '<button class="btn">نمایش</button>'
+            '<a class="btn gray" href="/invoices/new">فاکتور جدید</a></form></div>'
+            % (esc(con["name"]),
+               "".join('<option value="%d"%s>%s</option>' % (i, " selected" if i == cid else "", esc(n))
+                       for i, n in opts))
+            + rows_to_table(out, [("date", "تاریخ"), ("t", "شرح"), ("p", "طرف حساب"),
+                                  ("da", "بدهکار افغانی", "num"), ("du", "بدهکار دالری", "num"),
+                                  ("ca", "بستانکار افغانی", "num"), ("cu", "بستانکار دالری", "num"),
+                                  ("bal", "مانده", "num")])
+            + '<div class="grid" style="margin-top:14px">'
+              '<div class="kpi"><span class="mut">مجموع بدهی افغانی</span><b>%s</b></div>'
+              '<div class="kpi"><span class="mut">مجموع دریافتی افغانی</span><b>%s</b></div>'
+              '<div class="kpi" style="border-color:#0d6b7a"><span class="mut">مانده نهایی افغانی</span><b>%s</b></div>'
+              '<div class="kpi" style="border-color:#0d6b7a"><span class="mut">مانده نهایی دالری</span><b>%s</b></div>'
+              '</div>' % (money(tot_d_a), money(tot_c_a), money(bal_a), money(bal_u)))
+    return ("html", layout(u, "گزارش قرارداد", body, "/reports"))
+
+
+def h_rep_account(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    opts = [(r["id"], r["name"]) for r in q("SELECT id,name FROM accounts ORDER BY type,name")]
+    aid = c.gi("account_id") or (opts[0][0] if opts else 0)
+    acc = q("SELECT * FROM accounts WHERE id=?", (aid,), one=True)
+    if not acc:
+        return ("html", layout(u, "گزارش حساب", '<div class="err">حسابی موجود نیست.</div>'))
+    rows = []
+    for r in q("""SELECT i.* FROM invoices i JOIN contracts ct ON ct.id=i.contract_id
+                  WHERE ct.party_account_id=? ORDER BY i.date""", (aid,)):
+        rows.append((J.key(J.parse(r["date"])), r["date"], 'فاکتور %s' % esc(r["number"]), "بدهکار",
+                     r["total_afn_customer"], r["total_usd_customer"]))
+    for r in q("SELECT * FROM invoices WHERE producer_account_id=? ORDER BY date", (aid,)):
+        rows.append((J.key(J.parse(r["date"])), r["date"], 'فاکتور %s (محصول‌کننده)' % esc(r["number"]), "بستانکار",
+                     r["total_afn_producer"], r["total_usd_producer"]))
+    for r in q("""SELECT * FROM journal WHERE debit_account_id=? OR credit_account_id=?""", (aid, aid)):
+        d = r["debit_account_id"] == aid
+        rows.append((J.key(J.parse(r["date"])), r["date"],
+                     '%s: %s' % ("دریافت/بدهکار" if d else "پرداخت/بستانکار", esc(r["note"] or "")),
+                     "بدهکار" if d else "بستانکار",
+                     r["amount_afn"] if d else -r["amount_afn"],
+                     r["amount_usd"] if d else -r["amount_usd"]))
+    rows.sort(key=lambda x: x[0])
+    out, bal_a, bal_u = [], 0, 0
+    for _, d, t, kind, a, usd in rows:
+        bal_a += a
+        bal_u += usd
+        out.append(dict(date=d, t=t, kind=kind, a=money(abs(a)), u=money(abs(usd)),
+                        bal="%s / %s" % (money(bal_a), money(bal_u))))
+    body = ('<h1>گزارش حساب «%s» <span class="pill">%s</span></h1>'
+            '<div class="card"><form method="get" class="actions">'
+            '<select name="account_id" style="width:auto">%s</select><button class="btn">نمایش</button></form></div>'
+            % (esc(acc["name"]), esc(ACC_TYPE.get(acc["type"], acc["type"])),
+               "".join('<option value="%d"%s>%s</option>' % (i, " selected" if i == aid else "", esc(n))
+                       for i, n in opts))
+            + rows_to_table(out, [("date", "تاریخ"), ("t", "شرح"), ("kind", "نوع"),
+                                  ("a", "مبلغ افغانی", "num"), ("u", "مبلغ دالری", "num"),
+                                  ("bal", "مانده", "num")])
+            + '<div class="grid" style="margin-top:14px">'
+              '<div class="kpi"><span class="mut">مانده افغانی</span><b>%s</b></div>'
+              '<div class="kpi"><span class="mut">مانده دالری</span><b>%s</b></div></div>'
+              % (money(bal_a), money(bal_u)))
+    return ("html", layout(u, "گزارش حساب", body, "/reports"))
+
+
+def h_rep_oil(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    rows = []
+    for a in q("SELECT * FROM accounts ORDER BY type,name"):
+        debit = q("""SELECT COALESCE(SUM(i.total_phys_kg),0) k FROM invoices i
+                     JOIN contracts ct ON ct.id=i.contract_id WHERE ct.party_account_id=?""", (a["id"],), one=True)["k"]
+        credit = q("""SELECT COALESCE(SUM(qty_kg),0) k FROM oil_receipts WHERE credit_account_id=?""",
+                   (a["id"],), one=True)["k"]
+        debit2 = q("SELECT COALESCE(SUM(qty_kg),0) k FROM oil_receipts WHERE debit_account_id=?", (a["id"],), one=True)["k"]
+        if debit or credit or debit2:
+            rows.append(dict(name=esc(a["name"]), type=esc(ACC_TYPE.get(a["type"], a["type"])),
+                             d=money(debit), c=money(credit), r=money(debit2),
+                             bal=money(debit - credit)))
+    body = ('<h1>گزارش بدهی جنسی (فیصدی مواد نفت)</h1>'
+            '<p class="mut">بدهی جنسی از فاکتورها (وزن × ضریب ۶۰ پول) ساخته می‌شود؛ رسیدات جنسی آن را '
+            'کم می‌کند. حساب = مشتری که باید جنس بدهد.</p>'
+            + rows_to_table(rows, [("name", "حساب"), ("type", "نوع"), ("d", "جنسی بدهکار (کیلو)", "num"),
+                                   ("c", "رسید جنسی (کیلو)", "num"), ("r", "جنس گرفته‌شده (کیلو)", "num"),
+                                   ("bal", "مانده جنسی (کیلو)", "num")]))
+    return ("html", layout(u, "بدهی جنسی", body, "/reports"))
+
+
+def h_rep_balances(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    sections = []
+    for typ in ["customer", "sarrafi", "producer", "person", "other"]:
+        accs = q("SELECT * FROM accounts WHERE type=? ORDER BY name", (typ,))
+        if not accs:
+            continue
+        rows = []
+        ta = tu = 0
+        for a in accs:
+            bal = account_full_balance(a["id"])
+            ta += bal["afn"]
+            tu += bal["usd"]
+            rows.append(dict(name='<a href="/reports/account?account_id=%d">%s</a>' % (a["id"], esc(a["name"])),
+                             afn=money(bal["afn"]), usd=money(bal["usd"]),
+                             st="بسته" if a["closed"] else ""))
+        sections.append('<div class="card"><h2>%s</h2>%s<div class="actions"><b>مجموع: %s افغانی / %s دالری</b>'
+                        '</div></div>' % (esc(ACC_TYPE.get(typ, typ)),
+                                          rows_to_table(rows, [("name", "حساب"), ("afn", "مانده افغانی", "num"),
+                                                               ("usd", "مانده دالری", "num"), ("st", "وضعیت")]),
+                                          money(ta), money(tu)))
+    return ("html", layout(u, "مانده حساب‌ها", '<h1>مانده همه حساب‌ها</h1>' + "".join(sections), "/reports"))
+
+
+def account_full_balance(aid):
+    inv_d = q("""SELECT COALESCE(SUM(i.total_afn_customer),0) a, COALESCE(SUM(i.total_usd_customer),0) u
+                 FROM invoices i JOIN contracts ct ON ct.id=i.contract_id WHERE ct.party_account_id=?""",
+              (aid,), one=True)
+    inv_c = q("""SELECT COALESCE(SUM(total_afn_producer),0) a, COALESCE(SUM(total_usd_producer),0) u
+                 FROM invoices WHERE producer_account_id=?""", (aid,), one=True)
+    dr = q("""SELECT COALESCE(SUM(amount_afn),0) a, COALESCE(SUM(amount_usd),0) u FROM journal
+              WHERE debit_account_id=?""", (aid,), one=True)
+    cr = q("""SELECT COALESCE(SUM(amount_afn),0) a, COALESCE(SUM(amount_usd),0) u FROM journal
+              WHERE credit_account_id=?""", (aid,), one=True)
+    return {"afn": inv_d["a"] + dr["a"] - inv_c["a"] - cr["a"],
+            "usd": inv_d["u"] + dr["u"] - inv_c["u"] - cr["u"]}
+
+
+def h_rep_profit(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    fy = c.gi("fy") or J.fiscal_year(J.today_j())
+    years = [r["y"] for r in q("SELECT DISTINCT substr(date,1,4) y FROM invoices ORDER BY y DESC")] or [str(fy)]
+    f0, f1 = J.fy_range(fy)
+    rows, tot = [], [0, 0, 0, 0, 0, 0]
+    for m in range(1, 13):
+        m0 = "%04d/%02d/01" % (fy, m)
+        m1 = "%04d/%02d/%02d" % (fy, m, J.month_len(fy, m))
+        r = q("""SELECT COUNT(*) n, COALESCE(SUM(total_afn_customer),0) ra, COALESCE(SUM(total_usd_customer),0) ru,
+                 COALESCE(SUM(total_afn_producer),0) ca, COALESCE(SUM(total_usd_producer),0) cu,
+                 COALESCE(SUM(total_kg),0) kg FROM invoices WHERE date BETWEEN ? AND ?""",
+              (m0, m1), one=True)
+        if not r["n"]:
+            continue
+        prof_a, prof_u = r["ra"] - r["ca"], r["ru"] - r["cu"]
+        tot = [tot[0] + r["n"], tot[1] + r["ra"], tot[2] + r["ru"], tot[3] + r["ca"], tot[4] + r["cu"], tot[5] + r["kg"]]
+        rows.append(dict(m="%s %d" % (J.month_name(m), fy), n=r["n"], kg=money(r["kg"]),
+                         ra=money(r["ra"]), ru=money(r["ru"]), ca=money(r["ca"]), cu=money(r["cu"]),
+                         pa=money(prof_a), pu=money(prof_u),
+                         rate=money(round(prof_u and prof_a / prof_u or 0))))
+    body = ('<h1>مفاد و ضرر — سال مالی %d</h1>'
+            '<div class="card"><form method="get" class="actions">'
+            '<select name="fy" style="width:auto">%s</select><button class="btn">نمایش</button></form>'
+            '<p class="mut">دوره مالی: از اول حمل تا آخر حوت. مفاد هر ماه = هزینه مشتری منهای هزینه '
+            'محصول‌کننده.</p></div>'
+            % (fy, "".join('<option value="%s"%s>%s</option>' % (y, " selected" if str(y) == str(fy) else "", y)
+                           for y in sorted(set(years), reverse=True)))
+            + rows_to_table(rows, [("m", "ماه"), ("n", "تعداد فاکتور"), ("kg", "وزن (کیلو)", "num"),
+                                   ("ra", "درآمد مشتری افغانی", "num"), ("ru", "دالری", "num"),
+                                   ("ca", "هزینه محصول‌کننده افغانی", "num"), ("cu", "دالری", "num"),
+                                   ("pa", "مفاد افغانی", "num"), ("pu", "مفاد دالری", "num")])
+            + '<div class="grid" style="margin-top:14px">'
+              '<div class="kpi"><span class="mut">فاکتورها</span><b>%s</b></div>'
+              '<div class="kpi"><span class="mut">درآمد افغانی</span><b>%s</b></div>'
+              '<div class="kpi"><span class="mut">هزینه افغانی</span><b>%s</b></div>'
+              '<div class="kpi" style="border-color:#0d6b7a"><span class="mut">مفاد افغانی سال</span><b>%s</b></div>'
+              '<div class="kpi" style="border-color:#0d6b7a"><span class="mut">مفاد دالری سال</span><b>%s</b></div>'
+              '</div>' % (money(tot[0]), money(tot[1]), money(tot[3]), money(tot[1] - tot[3]), money(tot[2] - tot[4])))
+    return ("html", layout(u, "مفاد و ضرر", body, "/reports"))
+
+
+# ---------------- ورود گروهی از اکسل/CSV ----------------
+CSV_COLS = ["تاریخ", "شماره_بارنامه", "راننده", "شماره_تماس", "ترانزیت", "نوع_بار",
+            "وزن_بارنامه", "وزن_محصولی", "بندر", "مالک_بار", "فاکتور", "مبدا"]
+
+
+def h_items_import(c):
+    r = need(c.user, "item")
+    if r:
+        return r
+    body = ('<h1>ورود گروهی تانکرها</h1><div class="card">'
+            '<p class="mut">فایل CSV را (با کدگذاری UTF-8) از اکسل ذخیره کنید. ستون‌ها: '
+            + "، ".join(esc(x) for x in CSV_COLS) +
+            '. طبق درخواست شما، هزینه‌های تانکرهای وارد‌شده <b>صفر</b> ثبت می‌شوند و بعداً توسط '
+            'حسابدار/محصول‌کننده پر می‌شوند.</p>'
+            '<div class="actions"><a class="btn gray" href="/items/template.csv">دانلود قالب</a></div>'
+            '<form method="post" action="/items/import" enctype="multipart/form-data">'
+            '<div class="f"><label>فایل CSV</label><input type="file" name="file" accept=".csv,.txt" style="width:auto"></div>'
+            '<div class="actions"><button class="btn">بارگذاری</button></div></form>'
+            '<p class="mut" style="margin-top:10px">اگر آپلود فایل کار نکرد، محتوای CSV را اینجا بچسبانید:</p>'
+            '<form method="post" action="/items/import"><div class="f"><textarea name="csv" rows="8" '
+            'placeholder="1405/03/11,10225,علی رضا,0799252525,42AB253,گاز مایع,25000,25050,تورغندی,شرکت محمدی,,کابل">'
+            '</textarea></div><div class="actions"><button class="btn">پردازش متن</button></div></form>'
+            '</div>')
+    return ("html", layout(c.user, "ورود گروهی", body, "/items"))
+
+
+def h_template(c):
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(CSV_COLS)
+    w.writerow(["1405/03/11", "10225", "علی رضا", "0799252525", "42AB253", "گاز مایع",
+                "25000", "25050", "تورغندی", "شرکت محمدی", "", "کابل"])
+    data = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    return ("raw", ("text/csv; charset=utf-8", data, "attachment; filename=items-template.csv"))
+
+
+def h_items_import_post(c):
+    r = need(c.user, "item")
+    if r:
+        return r
+    text = c.form.get("csv", "")
+    raw = c.form.get("__file", "")
+    if raw:
+        text = raw
+    if not text.strip():
+        return msg_ok(c, "/items/import", "محتوایی برای پردازش نبود.")
+    n_ok = n_err = 0
+    reader = csv.reader(io.StringIO(text.strip()))
+    header = next(reader, None)
+    for row in reader:
+        if not row or not any(x.strip() for x in row):
+            continue
+        row = [x.strip() for x in row] + [""] * 12
+        try:
+            date = row[0]
+            J.parse(date)
+            prod = q("SELECT id FROM products WHERE name=?", (row[5],), one=True)
+            port = q("SELECT id FROM ports WHERE name=?", (row[8],), one=True)
+            owner = q("SELECT id FROM accounts WHERE name=?", (row[9],), one=True)
+            inv = q("SELECT id,producer_account_id FROM invoices WHERE number=?", (row[10],), one=True) if row[10] else None
+            iid = ex("""INSERT INTO items(invoice_id,date,waybill_no,driver_name,driver_phone,plate,
+                        product_id,port_id,cargo_owner_id,producer_account_id,waybill_weight,product_weight,
+                        liters,origin,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     (inv["id"] if inv else None, J.fmt(J.parse(date)), row[1], row[2], row[3], row[4],
+                      prod["id"] if prod else None, port["id"] if port else None,
+                      owner["id"] if owner else None,
+                      inv["producer_account_id"] if inv else None,
+                      float(row[6] or 0), float(row[7] or 0), float(row[7] or 0), row[11], c.user["id"]))
+            # هزینه‌ها صفر
+            it = q("SELECT * FROM items WHERE id=?", (iid,), one=True)
+            for cr in calc.compute_rows(it):
+                ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual)
+                      VALUES(?,?,?,0,0,0,1)""", (iid, cr["cost_type_id"], cr["side"]))
+            calc.recalc_invoice(it["invoice_id"])
+            n_ok += 1
+        except Exception:
+            n_err += 1
+    return msg_ok(c, "/items", "%d تانکر وارد شد، %d سطر خطا داشت." % (n_ok, n_err))
+
+
+# ---------------- مسیرها ----------------
+ROUTES = [
+    ("GET", r"^/login$", h_login_form), ("POST", r"^/login$", h_login),
+    ("GET", r"^/logout$", h_logout), ("GET", r"^/$", h_dash),
+    ("GET", r"^/accounts$", h_accounts), ("GET", r"^/accounts/new$", h_account_new),
+    ("GET", r"^/accounts/edit/(\d+)$", h_account_edit), ("POST", r"^/accounts/save$", h_account_save),
+    ("GET", r"^/products$", h_products), ("GET", r"^/products/new$", h_product_new),
+    ("GET", r"^/products/edit/(\d+)$", h_product_edit), ("POST", r"^/products/save$", h_product_save),
+    ("GET", r"^/ports$", h_ports), ("GET", r"^/ports/new$", h_port_new),
+    ("GET", r"^/ports/edit/(\d+)$", h_port_edit), ("POST", r"^/ports/save$", h_port_save),
+    ("GET", r"^/licenses/new$", h_license_new), ("GET", r"^/licenses/edit/(\d+)$", h_license_edit),
+    ("POST", r"^/licenses/save$", h_license_save),
+    ("GET", r"^/cost-types$", h_cost_types), ("GET", r"^/cost-types/new$", h_cost_type_new),
+    ("GET", r"^/cost-types/edit/(\d+)$", h_cost_type_edit), ("POST", r"^/cost-types/save$", h_cost_type_save),
+    ("GET", r"^/users$", h_users), ("GET", r"^/users/new$", h_user_new),
+    ("GET", r"^/users/edit/(\d+)$", h_user_edit), ("POST", r"^/users/save$", h_user_save),
+    ("GET", r"^/contracts$", h_contracts), ("GET", r"^/contracts/new$", h_contract_new),
+    ("GET", r"^/contracts/edit/(\d+)$", h_contract_edit), ("POST", r"^/contracts/save$", h_contract_save),
+    ("POST", r"^/contracts/close$", h_contract_close),
+    ("GET", r"^/invoices$", h_invoices), ("GET", r"^/invoices/new$", h_invoice_new),
+    ("GET", r"^/invoices/edit/(\d+)$", h_invoice_edit), ("POST", r"^/invoices/save$", h_invoice_save),
+    ("POST", r"^/invoices/expense/save$", h_invoice_expense_save),
+    ("POST", r"^/invoices/expense/delete$", h_invoice_expense_delete),
+    ("POST", r"^/invoices/tranship/save$", h_tranship_save),
+    ("GET", r"^/invoices/(\d+)$", h_invoice_view),
+    ("GET", r"^/items$", h_items), ("GET", r"^/items/new$", h_item_new),
+    ("GET", r"^/items/import$", h_items_import), ("POST", r"^/items/import$", h_items_import_post),
+    ("GET", r"^/items/template\.csv$", h_template),
+    ("POST", r"^/items/bulk$", h_items_bulk), ("POST", r"^/items/costs/save$", h_item_costs_save),
+    ("GET", r"^/items/edit/(\d+)$", h_item_edit), ("POST", r"^/items/save$", h_item_save),
+    ("GET", r"^/items/(\d+)/recalc$", h_item_recalc), ("GET", r"^/items/(\d+)$", h_item_view),
+    ("GET", r"^/journal$", h_journal), ("GET", r"^/journal/new$", h_journal_new),
+    ("POST", r"^/journal/save$", h_journal_save),
+    ("GET", r"^/oil$", h_oil), ("POST", r"^/oil/save$", h_oil_save),
+    ("GET", r"^/rates$", h_rates), ("POST", r"^/rates/save$", h_rates_save),
+    ("GET", r"^/reports$", h_reports), ("GET", r"^/reports/contract$", h_rep_contract),
+    ("GET", r"^/reports/account$", h_rep_account), ("GET", r"^/reports/oil$", h_rep_oil),
+    ("GET", r"^/reports/balances$", h_rep_balances), ("GET", r"^/reports/profit$", h_rep_profit),
+]
+
+
+def parse_multipart(body, ctype):
+    """پارس ساده multipart برای آپلود فایل CSV."""
+    m = re.search(r"boundary=([^;]+)", ctype or "")
+    if not m:
+        return {}
+    boundary = ("--" + m.group(1).strip('"')).encode()
+    out = {}
+    for part in body.split(boundary):
+        if b"Content-Disposition" not in part:
+            continue
+        head, _, val = part.partition(b"\r\n\r\n")
+        name = re.search(rb'name="([^"]+)"', head)
+        if not name:
+            continue
+        out[name.group(1).decode()] = val.rstrip(b"\r\n-").decode("utf-8", "replace")
+    return out
+
+
+class App(BaseHTTPRequestHandler):
+    server_version = "Barchalani/1.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def session_user(self):
+        raw = self.headers.get("Cookie", "")
+        for part in raw.split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "sid" and v in SESSIONS:
+                return SESSIONS[v]
+        return None
+
+    def dispatch(self, method):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        query = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items()}
+        form = {}
+        body = b""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                body = self.rfile.read(length)
+        except (ValueError, OSError):
+            body = b""
+        ctype = self.headers.get("Content-Type", "")
+        if method == "POST":
+            if "multipart/form-data" in ctype:
+                form = parse_multipart(body, ctype)
+                form["__file"] = form.get("file", "")
+            else:
+                form = {k: v[0] for k, v in urllib.parse.parse_qs(
+                    body.decode("utf-8", "replace"), keep_blank_values=True).items()}
+        user = self.session_user()
+        for m, rx, fn in ROUTES:
+            if m != method:
+                continue
+            mt = re.match(rx, path)
+            if not mt:
+                continue
+            ctx = Ctx(method, path, query, form, user, mt.groups())
+            try:
+                res = fn(ctx, *mt.groups())
+            except Exception as exc:  # خطای غیرمنتظره
+                import traceback
+                traceback.print_exc()
+                res = ("html", layout(user, "خطا", '<div class="err">خطا: %s</div>'
+                                      '<p class="mut"><a href="/">بازگشت به داشبورد</a></p>' % esc(exc)))
+            self.send(res)
+            return
+        self.send(("html", layout(user, "یافت نشد",
+                                  '<div class="err">صفحه پیدا نشد.</div><p><a href="/">داشبورد</a></p>')))
+
+    def send(self, res):
+        kind = res[0]
+        headers = res[2] if len(res) > 2 else []
+        if kind == "redirect":
+            self.send_response(303)
+            self.send_header("Location", res[1])
+            for k, v in headers:
+                self.send_header(k, v)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if kind == "raw":
+            ctype, data, extra = res[1]
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            if extra:
+                self.send_header("Content-Disposition", extra)
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        html = res[1].encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(html)))
+        for k, v in headers:
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(html)
+
+    def do_GET(self):
+        self.dispatch("GET")
+
+    def do_POST(self):
+        self.dispatch("POST")
+
+
+def main():
+    init_db()
+    srv = ThreadingHTTPServer((HOST, PORT), App)
+    print("Barchalani accounting running on http://%s:%d" % (HOST, PORT), flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

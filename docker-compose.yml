@@ -1,0 +1,9 @@
+services:
+  barchalani:
+    build: .
+    container_name: barchalani
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/data

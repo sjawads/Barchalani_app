@@ -1,0 +1,386 @@
+"""اسکیمای دیتابیس، دسترسی و داده‌های اولیه (SQLite — بدون کتابخانه خارجی)."""
+import os
+import sqlite3
+import hashlib
+import secrets
+from datetime import datetime
+
+DB_PATH = os.environ.get("BARCHALANI_DB", os.path.join(os.path.dirname(__file__), "..", "data", "barchalani.db"))
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT UNIQUE NOT NULL,
+  password TEXT NOT NULL,
+  full_name TEXT NOT NULL,
+  role TEXT NOT NULL,           -- admin | registrar | producer | observer | accountant
+  active INTEGER NOT NULL DEFAULT 1,
+  account_id INTEGER                -- برای نقش محصول‌کننده: حساب مرتبط
+);
+
+CREATE TABLE IF NOT EXISTS settings(
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+
+-- حساب‌ها / طرف‌حساب‌ها
+CREATE TABLE IF NOT EXISTS accounts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  type TEXT NOT NULL,               -- customer | sarrafi | person | producer | other
+  closed INTEGER NOT NULL DEFAULT 0,
+  note TEXT,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+-- کالاها + ضرایب تعرفه
+CREATE TABLE IF NOT EXISTS products(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  coef_product REAL NOT NULL DEFAULT 1,     -- ضریب محصول
+  coef_60 REAL NOT NULL DEFAULT 0,          -- ضریب فیصدی ۶۰ پول (و جنسی)
+  coef_20 REAL NOT NULL DEFAULT 0,          -- ضریب فیصدی ۲۰ پول
+  coef_qc REAL NOT NULL DEFAULT 0,          -- ضریب کنترل کیفیت
+  coef_transport REAL NOT NULL DEFAULT 0,   -- ضریب ترانسپورت
+  customs_price REAL NOT NULL DEFAULT 0,    -- قیمت بار در گمرک
+  customs_rate REAL NOT NULL DEFAULT 0,     -- نرخ ارز گمرک
+  market_price REAL NOT NULL DEFAULT 0,     -- قیمت بار در بازار
+  active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS ports(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  dozbolagh REAL NOT NULL DEFAULT 0,
+  producer_account_id INTEGER REFERENCES accounts(id),
+  active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS licenses(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  active INTEGER NOT NULL DEFAULT 1
+);
+
+-- قراردادها
+CREATE TABLE IF NOT EXISTS contracts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  party_account_id INTEGER NOT NULL REFERENCES accounts(id),
+  calc_type TEXT NOT NULL DEFAULT 'by_cost',   -- by_cost | per_ton | convert_usd
+  cost_per_ton_usd REAL NOT NULL DEFAULT 0,
+  cost_per_ton_afn REAL NOT NULL DEFAULT 0,
+  freight_afn_per_kg REAL NOT NULL DEFAULT 0,
+  freight_usd_per_kg REAL NOT NULL DEFAULT 0,
+  license_comm_per_kg REAL NOT NULL DEFAULT 0,
+  barchalan_comm REAL NOT NULL DEFAULT 0,
+  sarraf_comm REAL NOT NULL DEFAULT 0,      -- به ازای هر ۱۰۰٬۰۰۰ افغانی
+  misc_afn REAL NOT NULL DEFAULT 0,
+  misc_usd REAL NOT NULL DEFAULT 0,
+  escort REAL NOT NULL DEFAULT 0,
+  bascule REAL NOT NULL DEFAULT 0,
+  closed INTEGER NOT NULL DEFAULT 0,
+  note TEXT,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+-- کاتالوگ هزینه‌ها (قابل افزودن/غیرفعال‌کردن)
+CREATE TABLE IF NOT EXISTS cost_types(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  rule TEXT NOT NULL DEFAULT 'manual',  -- manual | per_kg | dozbolagh | transport | qc | fnm60cash | fnm20 | fawaed | physical | freight_afn | freight_usd | license_kg | sarraf | contract_afn | contract_usd | per_ton_usd | per_ton_afn | product_coef
+  currency TEXT NOT NULL DEFAULT 'AFN', -- AFN | USD | KG | BOTH
+  side TEXT NOT NULL DEFAULT 'customer',-- customer | producer | both
+  sort INTEGER NOT NULL DEFAULT 100,
+  is_auto INTEGER NOT NULL DEFAULT 1,
+  active INTEGER NOT NULL DEFAULT 1
+);
+
+-- فاکتور
+CREATE TABLE IF NOT EXISTS invoices(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  number TEXT NOT NULL UNIQUE,
+  date TEXT NOT NULL,                -- 1405/03/11
+  contract_id INTEGER REFERENCES contracts(id),
+  producer_account_id INTEGER REFERENCES accounts(id),
+  tranship INTEGER NOT NULL DEFAULT 0,
+  note TEXT,
+  total_afn_customer REAL NOT NULL DEFAULT 0,
+  total_usd_customer REAL NOT NULL DEFAULT 0,
+  total_afn_producer REAL NOT NULL DEFAULT 0,
+  total_usd_producer REAL NOT NULL DEFAULT 0,
+  total_kg REAL NOT NULL DEFAULT 0,
+  total_phys_kg REAL NOT NULL DEFAULT 0,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+-- تانکرها (اقلام فاکتور)
+CREATE TABLE IF NOT EXISTS items(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  invoice_id INTEGER REFERENCES invoices(id),
+  date TEXT NOT NULL,
+  inquiry_no TEXT,
+  waybill_no TEXT,
+  driver_name TEXT,
+  driver_phone TEXT,
+  plate TEXT,
+  product_id INTEGER REFERENCES products(id),
+  port_id INTEGER REFERENCES ports(id),
+  license_id INTEGER REFERENCES licenses(id),
+  cargo_owner_id INTEGER REFERENCES accounts(id),   -- مالک بار
+  producer_account_id INTEGER REFERENCES accounts(id),
+  waybill_weight REAL NOT NULL DEFAULT 0,
+  product_weight REAL NOT NULL DEFAULT 0,
+  liters REAL NOT NULL DEFAULT 0,
+  origin TEXT,
+  cargo_is_customer INTEGER NOT NULL DEFAULT 1,     -- بار مال مشتری؟
+  charge_on_waybill INTEGER NOT NULL DEFAULT 0,     -- هزینه بر اساس وزن بارنامه؟
+  usd_rate REAL NOT NULL DEFAULT 0,                 -- نرخ ارز روز
+  note TEXT,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+-- هزینه‌های هر تانکر
+CREATE TABLE IF NOT EXISTS item_costs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  cost_type_id INTEGER NOT NULL REFERENCES cost_types(id),
+  side TEXT NOT NULL DEFAULT 'customer',
+  amount_afn REAL NOT NULL DEFAULT 0,
+  amount_usd REAL NOT NULL DEFAULT 0,
+  qty_kg REAL NOT NULL DEFAULT 0,
+  manual INTEGER NOT NULL DEFAULT 0,
+  note TEXT
+);
+
+-- مصارف متفرقه فاکتور (مستقل از تانکر)
+CREATE TABLE IF NOT EXISTS invoice_expenses(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  date TEXT,
+  cost_type_id INTEGER REFERENCES cost_types(id),
+  side TEXT NOT NULL DEFAULT 'customer',
+  amount_afn REAL NOT NULL DEFAULT 0,
+  amount_usd REAL NOT NULL DEFAULT 0,
+  note TEXT
+);
+
+-- ترانشیپ
+CREATE TABLE IF NOT EXISTS tranships(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+  date TEXT,
+  plate TEXT,
+  driver_name TEXT,
+  driver_phone TEXT,
+  weight REAL NOT NULL DEFAULT 0,
+  note TEXT
+);
+
+CREATE TABLE IF NOT EXISTS tranship_costs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tranship_id INTEGER NOT NULL REFERENCES tranships(id) ON DELETE CASCADE,
+  cost_type_id INTEGER REFERENCES cost_types(id),
+  side TEXT NOT NULL DEFAULT 'customer',
+  amount_afn REAL NOT NULL DEFAULT 0,
+  amount_usd REAL NOT NULL DEFAULT 0,
+  note TEXT
+);
+
+-- روزنامه
+CREATE TABLE IF NOT EXISTS journal(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  date TEXT NOT NULL,
+  note TEXT,
+  debit_account_id INTEGER NOT NULL REFERENCES accounts(id),
+  credit_account_id INTEGER NOT NULL REFERENCES accounts(id),
+  amount_afn REAL NOT NULL DEFAULT 0,
+  amount_usd REAL NOT NULL DEFAULT 0,
+  contract_id INTEGER REFERENCES contracts(id),
+  invoice_id INTEGER REFERENCES invoices(id),
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+-- رسیدات فیصدی مواد نفت (جنسی)
+CREATE TABLE IF NOT EXISTS oil_receipts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  date TEXT NOT NULL,
+  note TEXT,
+  debit_account_id INTEGER NOT NULL REFERENCES accounts(id),
+  credit_account_id INTEGER NOT NULL REFERENCES accounts(id),
+  qty_kg REAL NOT NULL DEFAULT 0,
+  contract_id INTEGER REFERENCES contracts(id),
+  invoice_id INTEGER REFERENCES invoices(id),
+  created_by INTEGER REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS exchange_rates(
+  date TEXT PRIMARY KEY,      -- 1405/03/11
+  usd_afn REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit_log(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT DEFAULT CURRENT_TIMESTAMP,
+  user_id INTEGER,
+  action TEXT,
+  entity TEXT,
+  entity_id INTEGER,
+  detail TEXT
+);
+
+CREATE INDEX IF NOT EXISTS ix_items_invoice ON items(invoice_id);
+CREATE INDEX IF NOT EXISTS ix_costs_item ON item_costs(item_id);
+CREATE INDEX IF NOT EXISTS ix_journal_date ON journal(date);
+"""
+
+
+def connect():
+    os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
+    con = sqlite3.connect(DB_PATH)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys=ON")
+    return con
+
+
+def q(sql, args=(), one=False):
+    with connect() as con:
+        cur = con.execute(sql, args)
+        rows = cur.fetchall()
+        return (rows[0] if rows else None) if one else rows
+
+
+def ex(sql, args=()):
+    with connect() as con:
+        cur = con.execute(sql, args)
+        con.commit()
+        return cur.lastrowid
+
+
+def hash_pw(pw, salt=None):
+    salt = salt or secrets.token_hex(8)
+    h = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt.encode(), 60000).hex()
+    return "%s$%s" % (salt, h)
+
+
+def check_pw(pw, stored):
+    try:
+        salt, _ = stored.split("$", 1)
+    except ValueError:
+        return False
+    return secrets.compare_digest(hash_pw(pw, salt), stored)
+
+
+def init_db():
+    with connect() as con:
+        con.executescript(SCHEMA)
+        con.commit()
+    if not q("SELECT id FROM users LIMIT 1"):
+        seed()
+
+
+COST_TYPES = [
+    # name, rule, currency, side, sort, is_auto
+    ("محصولی", "product_coef", "AFN", "customer", 10, 1),
+    ("فواید عامه", "fawaed", "AFN", "customer", 20, 1),
+    ("ف.م.ن ۶۰ پول", "fnm60cash", "AFN", "customer", 30, 1),
+    ("فیصدی جنسی (کیلو)", "physical", "KG", "customer", 35, 1),
+    ("ف.م.ن ۲۰ پول", "fnm20", "AFN", "customer", 40, 1),
+    ("کنترل کیفیت", "qc", "AFN", "customer", 50, 1),
+    ("دوزبلاغ", "dozbolagh", "AFN", "both", 60, 1),
+    ("ترانسپورت", "transport", "AFN", "both", 70, 1),
+    ("کرایه افغانی", "freight_afn", "AFN", "both", 80, 1),
+    ("کرایه دالری", "freight_usd", "USD", "both", 85, 1),
+    ("کمیسیون جواز (فی کیلو)", "license_kg", "AFN", "customer", 90, 1),
+    ("کمیسیون بارچالان", "contract_afn", "AFN", "both", 100, 1),
+    ("متفرقه (افغانی)", "contract_afn_misc", "AFN", "both", 110, 1),
+    ("متفرقه (دالری)", "contract_usd", "USD", "both", 115, 1),
+    ("کمیسیون صراف", "sarraf", "AFN", "customer", 120, 1),
+    ("هزینه فی تن (دالری)", "per_ton_usd", "USD", "customer", 125, 1),
+    ("هزینه فی تن (افغانی)", "per_ton_afn", "AFN", "customer", 130, 1),
+    # دستی — کاربر خودش ثبت می‌کند (مبلغ متغیر)
+    ("خدمات بندری", "manual", "AFN", "customer", 200, 0),
+    ("فیس ورود و توقیفی", "manual", "AFN", "customer", 205, 0),
+    ("خدمات خط آهن", "manual", "AFN", "customer", 210, 0),
+    ("کش کردن واگن", "manual", "AFN", "customer", 215, 0),
+    ("فورم انتقال", "manual", "AFN", "customer", 220, 0),
+    ("اسناد برگشتی", "manual", "AFN", "customer", 225, 0),
+    ("اسکورت", "manual", "AFN", "both", 230, 0),
+    ("باسکول", "manual", "AFN", "both", 235, 0),
+    ("شب‌خواب", "manual", "AFN", "both", 240, 0),
+    ("کمیسیون بانک", "manual", "AFN", "both", 245, 0),
+    ("متفرقه دستی", "manual", "AFN", "both", 250, 0),
+]
+
+PRODUCTS = [
+    # name, coef_product, coef60, coef20, coef_qc, coef_transport, customs_price, customs_rate, market_price
+    ("گاز مایع", 1, 0.006, 0.2, 0.005, -0.13, 500, 66.66, 680),
+    ("پطرول", 1, 0.006, 0.2, 0.005, -0.13, 620, 66.66, 780),
+    ("دیزل", 1, 0.006, 0.2, 0.005, -0.13, 600, 66.66, 760),
+    ("تی سی ۱ (TC1)", 1, 0.006, 0.2, 0.005, -0.13, 580, 66.66, 720),
+    ("بیس آیل", 1, 0.006, 0.2, 0.005, -0.13, 450, 66.66, 640),
+]
+
+
+def seed():
+    with connect() as con:
+        c = con.cursor()
+        # کاربران
+        users = [
+            ("admin", "admin123", "مدیر سیستم", "admin"),
+            ("registrar", "reg123", "ثبت‌کننده مرز", "registrar"),
+            ("producer", "prod123", "محصول‌کننده", "producer"),
+            ("observer", "obs123", "ناظر", "observer"),
+            ("accountant", "acc123", "حسابدار", "accountant"),
+        ]
+        for un, pw, fn, role in users:
+            c.execute("INSERT INTO users(username,password,full_name,role) VALUES(?,?,?,?)",
+                      (un, hash_pw(pw), fn, role))
+
+        # حساب‌ها
+        accs = [("شرکت محمدی", "customer"), ("شرکت مرادی", "customer"), ("شرکت الف", "customer"),
+                ("صرافی محمدی", "sarrafi"), ("صرافی حاجی رحیم", "sarrafi"),
+                ("کارمند تورغندی", "producer"), ("کارمند روزنک", "producer"),
+                ("علی رضا (راننده)", "person")]
+        for n, t in accs:
+            c.execute("INSERT INTO accounts(name,type) VALUES(?,?)", (n, t))
+
+        prod_acc = c.execute("SELECT id FROM accounts WHERE name='کارمند تورغندی'").fetchone()[0]
+        cust_acc = c.execute("SELECT id FROM accounts WHERE name='شرکت محمدی'").fetchone()[0]
+
+        c.execute("INSERT INTO ports(name,dozbolagh,producer_account_id) VALUES(?,?,?)",
+                  ("تورغندی", 6260, prod_acc))
+        c.execute("INSERT INTO ports(name,dozbolagh) VALUES(?,?)", ("اسلام قلعه", 5800))
+        c.execute("INSERT INTO ports(name,dozbolagh) VALUES(?,?)", ("روزنک", 5400))
+        c.execute("INSERT INTO ports(name,dozbolagh) VALUES(?,?)", ("حیرتان", 6000))
+
+        for n in ["برادران مرادی", "اعتماد نفت پطرولیم"]:
+            c.execute("INSERT INTO licenses(name) VALUES(?)", (n,))
+
+        for p in PRODUCTS:
+            c.execute("""INSERT INTO products(name,coef_product,coef_60,coef_20,coef_qc,coef_transport,
+                         customs_price,customs_rate,market_price) VALUES(?,?,?,?,?,?,?,?,?)""", p)
+
+        for ct in COST_TYPES:
+            c.execute("""INSERT INTO cost_types(name,rule,currency,side,sort,is_auto)
+                         VALUES(?,?,?,?,?,?)""", ct)
+
+        c.execute("""INSERT INTO contracts(name,party_account_id,calc_type,cost_per_ton_usd,cost_per_ton_afn,
+                     freight_afn_per_kg,freight_usd_per_kg,license_comm_per_kg,barchalan_comm,sarraf_comm,
+                     misc_afn,misc_usd,escort,bascule,note)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                  ("گاز شرکت مرادی", cust_acc, "by_cost", 90, 5850, 1.3, 0.02, 0.005, 1500, 300,
+                   1500, 20, 500, 1000, "قرارداد نمونه"))
+
+        for k, v in [("company_name", "شرکت بارچالانی"), ("sarraf_base", "100000")]:
+            c.execute("INSERT INTO settings(key,value) VALUES(?,?)", (k, v))
+
+        # نرخ ارز نمونه
+        c.execute("INSERT OR REPLACE INTO exchange_rates(date,usd_afn) VALUES(?,?)", ("1405/03/11", 65))
+        con.commit()
