@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import urllib.parse
+from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import jalali as J
@@ -149,6 +150,90 @@ body.printing .pfoot{border-top:2px solid #0d6b7a;margin-top:16px;padding-top:6p
 """
 
 
+class _TableParser(HTMLParser):
+    """جدول‌های HTML را به سطر/خانه تبدیل می‌کند (برای خروجی اکسل)."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.tables, self.depth, self.row, self.cell = [], 0, None, None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "table":
+            self.depth += 1
+            if self.depth == 1:
+                self.tables.append([])
+        elif tag == "tr" and self.depth and self.tables:
+            self.row = []
+        elif tag in ("td", "th") and self.row is not None:
+            self.cell = []
+        elif tag == "br" and self.cell is not None:
+            self.cell.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag == "table":
+            self.depth = max(0, self.depth - 1)
+        elif tag == "tr" and self.row is not None:
+            if self.tables and self.row:
+                self.tables[-1].append(self.row)
+            self.row = None
+        elif tag in ("td", "th") and self.cell is not None:
+            if self.row is not None:
+                self.row.append(" ".join("".join(self.cell).split()))
+            self.cell = None
+
+    def handle_data(self, data):
+        if self.cell is not None:
+            self.cell.append(data)
+
+
+def _num_or_text(v):
+    t = str(v).replace(",", "").replace("٬", "").replace("٫", ".").strip()
+    if t in ("", "-", "—"):
+        return v
+    try:
+        f = float(t)
+        return int(f) if f.is_integer() and abs(f) < 1e15 else f
+    except ValueError:
+        return v
+
+
+def xlsx_from_html(html, title="گزارش"):
+    """از خروجی HTML یک گزارش، فایل اکسل می‌سازد (هر جدول یک شیت)."""
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    tp = _TableParser()
+    tp.feed(html)
+    tables = [t for t in tp.tables if t and len(t) > 1]
+    if not tables:
+        raise RuntimeError("در این صفحه جدولی برای خروجی پیدا نشد.")
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    fill = PatternFill("solid", start_color="0D6B7A", end_color="0D6B7A")
+    for idx, tbl in enumerate(tables[:8], start=1):
+        ws = wb.create_sheet("جدول %d" % idx)
+        ws.sheet_view.rightToLeft = True
+        for r in tbl:
+            ws.append([_num_or_text(c) for c in r])
+        for cell in ws[1]:
+            cell.font = Font(bold=True, color="FFFFFF", size=10)
+            cell.fill = fill
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.freeze_panes = "A2"
+        for col in range(1, ws.max_column + 1):
+            width = 12
+            for row in range(1, min(ws.max_row, 200) + 1):
+                v = ws.cell(row=row, column=col).value
+                if v is not None:
+                    width = max(width, min(34, len(str(v)) + 4))
+            ws.column_dimensions[get_column_letter(col)].width = width
+    if not wb.sheetnames:
+        ws = wb.create_sheet("گزارش")
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 def layout(user, title, body, active=None, msg=None, err=None, p=False):
     if user:
         links = "".join(
@@ -181,7 +266,11 @@ def layout(user, title, body, active=None, msg=None, err=None, p=False):
     else:
         if user and active == "/reports":
             body = ('<div class="noprint actions"><button class="btn gray" onclick="var u=new URL(location.href);'
-                    'u.searchParams.set(\'print\',\'1\');location.href=u;">چاپ / PDF این گزارش</button></div>'
+                    'u.searchParams.set(\'print\',\'1\');u.searchParams.delete(\'xlsx\');location.href=u;">'
+                    'چاپ / PDF این گزارش</button>'
+                    '<button class="btn gray" onclick="var u=new URL(location.href);'
+                    'u.searchParams.set(\'xlsx\',\'1\');u.searchParams.delete(\'print\');location.href=u;">'
+                    'دانلود اکسل این گزارش</button></div>'
                     + body)
         tail = ''
     return ('<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">'
@@ -1484,6 +1573,7 @@ def h_reports(c):
         ("/reports/balances", "مانده همه حساب‌ها", "به تفکیک مشتری، صرافی، اشخاص"),
         ("/reports/profit", "مفاد و ضرر ماهانه / سال مالی", "درآمد مشتری منهای هزینه محصول‌کننده"),
         ("/reports/bilanse", "بیلانس (دارایی و بدهی)", "مانده حساب‌ها در دو طرف + مفاد دوره"),
+        ("/reports/compare", "مقایسه دو دوره", "دو ماه یا دو سال مالی کنار هم با تفاوت و درصد"),
     ]
     body = '<h1>گزارش‌ها</h1><div class="grid">' + "".join(
         '<a class="kpi" href="%s" style="text-decoration:none;color:inherit"><b style="font-size:15px">%s</b>'
@@ -1742,6 +1832,104 @@ def h_rep_bilanse(c):
         + '<div class="actions"><b>مجموع بدهی: ' + money(tl) + ' افغانی / ' + money(tlu) + ' دالری</b></div></div>'
         + check)
     return ("html", layout(u, "بیلانس", body, "/reports", p=bool(c.query.get("print"))))
+
+
+def period_range(spec):
+    """مشخصه دوره را به بازه تاریخ جلالی تبدیل می‌کند: fy:1405 یا m:1405/03"""
+    spec = (spec or "").strip()
+    try:
+        if spec.startswith("fy:"):
+            return J.fy_range(int(spec[3:]))
+        if spec.startswith("m:"):
+            y, m = spec[2:].split("/")
+            y, m = int(y), int(m)
+            return ("%04d/%02d/01" % (y, m), "%04d/%02d/%02d" % (y, m, J.month_len(y, m)))
+    except Exception:
+        return None
+    return None
+
+
+def period_stats(d0, d1):
+    inv = q("""SELECT COUNT(*) n, COALESCE(SUM(total_kg),0) kg, COALESCE(SUM(total_phys_kg),0) phys,
+                      COALESCE(SUM(total_afn_customer),0) ra, COALESCE(SUM(total_usd_customer),0) ru,
+                      COALESCE(SUM(total_afn_producer),0) ca, COALESCE(SUM(total_usd_producer),0) cu
+               FROM invoices WHERE date BETWEEN ? AND ?""", (d0, d1), one=True)
+    items = q("SELECT COUNT(*) n FROM items WHERE date BETWEEN ? AND ?", (d0, d1), one=True)["n"]
+    jr = q("""SELECT COUNT(*) n, COALESCE(SUM(amount_afn),0) a, COALESCE(SUM(amount_usd),0) u
+              FROM journal WHERE date BETWEEN ? AND ?""", (d0, d1), one=True)
+    return dict(inv_n=inv["n"], items_n=items, kg=inv["kg"], phys=inv["phys"],
+                ra=inv["ra"], ru=inv["ru"], ca=inv["ca"], cu=inv["cu"],
+                prof_a=inv["ra"] - inv["ca"], prof_u=inv["ru"] - inv["cu"],
+                jr_n=jr["n"], jr_a=jr["a"], jr_u=jr["u"])
+
+
+def h_rep_compare(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    g = guard_read(u, "report", "گزارش‌ها")
+    if g:
+        return g
+    fy_now = J.fiscal_year(J.today_j())
+    ty, tm, _ = J.today_j()[0], J.today_j()[1], J.today_j()[2]
+    py, pm = (ty, tm - 1) if tm > 1 else (ty - 1, 12)
+    years = [r["y"] for r in q("SELECT DISTINCT substr(date,1,4) y FROM invoices ORDER BY y DESC") if r["y"]]
+    years = sorted(set([str(fy_now)] + [str(y) for y in years]), reverse=True)
+    opts = []
+    for y in years:
+        opts.append(("fy:%s" % y, "سال مالی %s" % y))
+    for y in years[:2]:
+        for m in range(12, 0, -1):
+            opts.append(("m:%s/%02d" % (y, m), "%s %s" % (J.month_name(m), y)))
+
+    def period_box(label, name, default):
+        sel = ""
+        for val, lbl in opts:
+            sel += '<option value="%s"%s>%s</option>' % (val, " selected" if val == default else "", esc(lbl))
+        return '<div class="f"><label>%s</label><select name="%s">%s</select></div>' % (esc(label), name, sel)
+
+    p1 = c.g("p1") or "m:%d/%02d" % (ty, tm)
+    p2 = c.g("p2") or "m:%d/%02d" % (py, pm)
+    r1, r2 = period_range(p1), period_range(p2)
+    if not r1 or not r2:
+        p1, p2 = "m:%d/%02d" % (ty, tm), "m:%d/%02d" % (py, pm)
+        r1, r2 = period_range(p1), period_range(p2)
+    s1, s2 = period_stats(*r1), period_stats(*r2)
+
+    def pct(a, b):
+        if not b:
+            return "—"
+        return "%+.1f%%" % ((a - b) / abs(b) * 100.0)
+
+    metrics = [
+        ("تعداد فاکتور", "inv_n", False), ("تعداد تانکر", "items_n", False),
+        ("وزن محصولی (کیلو)", "kg", False), ("بدهی جنسی (کیلو)", "phys", False),
+        ("درآمد مشتری (افغانی)", "ra", False), ("درآمد مشتری (دالری)", "ru", False),
+        ("هزینه محصول‌کننده (افغانی)", "ca", False), ("هزینه محصول‌کننده (دالری)", "cu", False),
+        ("مفاد (افغانی)", "prof_a", False), ("مفاد (دالری)", "prof_u", False),
+        ("اسناد روزنامه (تعداد)", "jr_n", False), ("گردش روزنامه (افغانی)", "jr_a", False),
+    ]
+    rows = []
+    for label, key, _ in metrics:
+        a, b = s1[key], s2[key]
+        diff = a - b
+        rows.append(dict(name=esc(label), p1=money(a), p2=money(b),
+                         diff=('<span style="color:%s">%s</span>'
+                               % ("#15803d" if diff >= 0 else "#b91c1c", money(diff))),
+                         pct=pct(a, b)))
+    body = ('<h1>مقایسه دو دوره</h1>'
+            '<div class="card"><form method="get" class="form-grid">'
+            + period_box("دوره ۱ (پایه)", "p1", p1)
+            + period_box("دوره ۲ (مقایسه)", "p2", p2)
+            + '<div class="actions"><button class="btn">مقایسه</button>'
+              '<span class="mut">دوره ۱: %s تا %s &nbsp;|&nbsp; دوره ۲: %s تا %s</span>'
+              '</div></form></div>'
+            % (esc(r1[0]), esc(r1[1]), esc(r2[0]), esc(r2[1]))
+            + rows_to_table(rows, [("name", "شاخص"), ("p1", "دوره ۱ (پایه)", "num"),
+                                   ("p2", "دوره ۲", "num"), ("diff", "تفاوت (۱ − ۲)", "num"),
+                                   ("pct", "درصد تغییر", "num")])
+            + '<p class="mut">درصد تغییر نسبت به دوره ۱ (پایه) حساب می‌شود. رنگ سبز = افزایش، قرمز = کاهش.</p>')
+    return ("html", layout(u, "مقایسه دو دوره", body, "/reports", p=bool(c.query.get("print"))))
 
 
 def h_rep_profit(c):
@@ -2408,6 +2596,7 @@ ROUTES = [
     ("GET", r"^/reports/account$", h_rep_account), ("GET", r"^/reports/oil$", h_rep_oil),
     ("GET", r"^/reports/balances$", h_rep_balances), ("GET", r"^/reports/profit$", h_rep_profit),
     ("GET", r"^/reports/bilanse$", h_rep_bilanse),
+    ("GET", r"^/reports/compare$", h_rep_compare),
 ]
 
 
@@ -2478,6 +2667,17 @@ class App(BaseHTTPRequestHandler):
             ctx = Ctx(method, path, query, form, user, mt.groups())
             try:
                 res = fn(ctx, *mt.groups())
+                # خروجی اکسل گزارش‌ها: هر گزارش + ?xlsx=1
+                if (method == "GET" and query.get("xlsx") and path.startswith("/reports")
+                        and res and res[0] == "html"):
+                    try:
+                        data = xlsx_from_html(res[1], "گزارش")
+                        name = path.strip("/").replace("/", "-") + ".xlsx"
+                        res = ("raw", ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                       data, "attachment; filename=%s" % name))
+                    except Exception as xexc:
+                        res = ("html", layout(user, "خروجی اکسل",
+                                              '<div class="err">خروجی اکسل ساخته نشد: %s</div>' % esc(xexc)))
             except Exception as exc:  # خطای غیرمنتظره
                 import traceback
                 traceback.print_exc()
