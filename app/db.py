@@ -287,30 +287,32 @@ def init_db():
 
 COST_TYPES = [
     # name, rule, currency, side, sort, is_auto
-    ("محصولی", "product_coef", "AFN", "customer", 10, 1),
-    ("فواید عامه", "fawaed", "AFN", "customer", 20, 1),
-    ("ف.م.ن ۶۰ پول", "fnm60cash", "AFN", "customer", 30, 1),
+    # قاعده: تقریباً همه هزینه‌هایی که مشتری بدهکار می‌شود، محصول‌کننده بستانکار می‌شود
+    # (side='both') — به‌جز کمیسیون بارچالان که اجرت کار ما است و فقط سمت مشتری می‌ماند.
+    ("محصولی", "manual", "AFN", "both", 10, 0),
+    ("فواید عامه", "fawaed", "AFN", "both", 20, 1),
+    ("ف.م.ن ۶۰ پول", "fnm60cash", "AFN", "both", 30, 1),
     ("فیصدی جنسی (کیلو)", "physical", "KG", "customer", 35, 1),
-    ("ف.م.ن ۲۰ پول", "fnm20", "AFN", "customer", 40, 1),
-    ("کنترل کیفیت", "qc", "AFN", "customer", 50, 1),
+    ("ف.م.ن ۲۰ پول", "fnm20", "AFN", "both", 40, 1),
+    ("کنترل کیفیت", "qc", "AFN", "both", 50, 1),
     ("دوزبلاغ", "dozbolagh", "AFN", "both", 60, 1),
     ("ترانسپورت", "transport", "AFN", "both", 70, 1),
     ("کرایه افغانی", "freight_afn", "AFN", "both", 80, 1),
     ("کرایه دالری", "freight_usd", "USD", "both", 85, 1),
-    ("کمیسیون جواز (فی کیلو)", "license_kg", "AFN", "customer", 90, 1),
-    ("کمیسیون بارچالان", "contract_afn", "AFN", "both", 100, 1),
+    ("کمیسیون جواز (فی کیلو)", "license_kg", "AFN", "both", 90, 1),
+    ("کمیسیون بارچالان", "contract_afn", "AFN", "customer", 100, 1),
     ("متفرقه (افغانی)", "contract_afn_misc", "AFN", "both", 110, 1),
     ("متفرقه (دالری)", "contract_usd", "USD", "both", 115, 1),
-    ("کمیسیون صراف", "sarraf", "AFN", "customer", 120, 1),
+    ("کمیسیون صراف", "sarraf", "AFN", "both", 120, 1),
     ("هزینه فی تن (دالری)", "per_ton_usd", "USD", "customer", 125, 1),
     ("هزینه فی تن (افغانی)", "per_ton_afn", "AFN", "customer", 130, 1),
-    # دستی — کاربر خودش ثبت می‌کند (مبلغ متغیر)
-    ("خدمات بندری", "manual", "AFN", "customer", 200, 0),
-    ("فیس ورود و توقیفی", "manual", "AFN", "customer", 205, 0),
-    ("خدمات خط آهن", "manual", "AFN", "customer", 210, 0),
-    ("کش کردن واگن", "manual", "AFN", "customer", 215, 0),
-    ("فورم انتقال", "manual", "AFN", "customer", 220, 0),
-    ("اسناد برگشتی", "manual", "AFN", "customer", 225, 0),
+    # دستی — کاربر (یا ورود گروهی از اکسل) مبلغ را می‌دهد
+    ("خدمات بندری", "manual", "AFN", "both", 200, 0),
+    ("فیس ورود و توقیفی", "manual", "AFN", "both", 205, 0),
+    ("خدمات خط آهن", "manual", "AFN", "both", 210, 0),
+    ("کش کردن واگن", "manual", "AFN", "both", 215, 0),
+    ("فورم انتقال", "manual", "AFN", "both", 220, 0),
+    ("اسناد برگشتی", "manual", "AFN", "both", 225, 0),
     ("اسکورت", "manual", "AFN", "both", 230, 0),
     ("باسکول", "manual", "AFN", "both", 235, 0),
     ("شب‌خواب", "manual", "AFN", "both", 240, 0),
@@ -378,8 +380,15 @@ def seed():
                   ("گاز شرکت مرادی", cust_acc, "by_cost", 90, 5850, 1.3, 0.02, 0.005, 1500, 300,
                    1500, 20, 500, 1000, "قرارداد نمونه"))
 
-        for k, v in [("company_name", "شرکت بارچالانی"), ("sarraf_base", "100000")]:
-            c.execute("INSERT INTO settings(key,value) VALUES(?,?)", (k, v))
+
+
+        # تنظیمات (سربرگ و فوتر فاکتور)
+        for k, v in [("company_name", "شرکت بارچالانی"), ("company_phone", "0700 000 000"),
+                     ("company_email", "info@example.com"), ("company_address", "هرات، افغانستان"),
+                     ("invoice_title", "فاکتور خدمات بارچالانی"),
+                     ("footer_text", "از همکاری شما سپاسگزاریم."), ("logo", ""),
+                     ("invoice_prefix", "SM"), ("sarraf_base", "100000")]:
+            c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, v))
 
         # نرخ ارز نمونه
         c.execute("INSERT OR REPLACE INTO exchange_rates(date,usd_afn) VALUES(?,?)", ("1405/03/11", 65))

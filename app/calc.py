@@ -108,10 +108,10 @@ def apply_costs(item_id):
     if not item:
         return
     ex("DELETE FROM item_costs WHERE item_id=? AND manual=0", (item_id,))
-    kept = {r["cost_type_id"] for r in q(
-        "SELECT cost_type_id FROM item_costs WHERE item_id=? AND side='customer'", (item_id,))}
+    kept = {(r["cost_type_id"], r["side"]) for r in q(
+        "SELECT cost_type_id, side FROM item_costs WHERE item_id=?", (item_id,))}
     for r in compute_rows(item):
-        if r["cost_type_id"] in kept and r["side"] == "customer":
+        if (r["cost_type_id"], r["side"]) in kept:
             continue
         ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual)
               VALUES(?,?,?,?,?,?,0)""",

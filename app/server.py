@@ -25,7 +25,7 @@ ROLE_LABEL = {
 
 # دسترسی‌ها: هر نقش چه کارهایی می‌تواند بکند
 PERMS = {
-    "admin": {"masters", "invoice", "item", "cost", "journal", "oil", "report", "user", "delete"},
+    "admin": {"masters", "invoice", "item", "cost", "journal", "oil", "report", "user", "delete", "settings"},
     "accountant": {"invoice", "item", "cost", "journal", "oil", "report"},
     "registrar": {"item"},
     "producer": {"cost", "report"},
@@ -127,6 +127,7 @@ NAV = [
     ("/ports", "بنادر", "masters"),
     ("/cost-types", "کاتالوگ هزینه", "masters"),
     ("/users", "کاربران", "user"),
+    ("/settings", "تنظیمات فاکتور", "settings"),
 ]
 
 
@@ -859,10 +860,11 @@ def h_invoice_view(c, iid):
                     if can(u, "invoice") else "") + "</div>")
     acts = ""
     if can(u, "invoice"):
-        acts = ('<div class="actions"><a class="btn" href="/items/new?invoice_id=%d">افزودن تانکر به این فاکتور</a>'
+        acts = ('<div class="actions"><a class="btn" href="/invoices/%d/print" target="_blank">چاپ / PDF فاکتور</a>'
+                '<a class="btn gray" href="/items/new?invoice_id=%d">افزودن تانکر به این فاکتور</a>'
                 '<a class="btn gray" href="/invoices/edit/%d">ویرایش فاکتور</a>'
                 '<a class="btn gray" href="/journal/new?invoice_id=%d">ثبت دریافتی برای این فاکتور</a></div>'
-                % (inv["id"], inv["id"], inv["id"]))
+                % (inv["id"], inv["id"], inv["id"], inv["id"]))
     body = ('<h1>فاکتور %s</h1>%s%s%s<div class="card"><h2>تانکرها</h2>%s</div>%s%s%s'
             % (esc(inv["number"]), info, head, acts, tbl, exp, trans,
                '<p class="mut">%s</p>' % esc(inv["note"] or "")))
@@ -962,8 +964,11 @@ def h_items(c):
             % ("on" if not c.query.get("free") else "", "on" if c.query.get("free") else "")
             + tbl + bulk
             + ('<div class="actions"><a class="btn" href="/items/new">ثبت تانکر</a>'
-               '<a class="btn gray" href="/items/import">ورود گروهی از اکسل/CSV</a>'
-               '<a class="btn gray" href="/items/template.csv">دانلود قالب</a></div>' if can(u, "item") else ""))
+               '<a class="btn gray" href="/items/import">ورود گروهی تانکرها</a>'
+               '<a class="btn gray" href="/items/template.csv">دانلود قالب تانکرها</a></div>' if can(u, "item") else "")
+            + ('<div class="actions"><a class="btn gray" href="/items/costs/import">ورود گروهی هزینه‌ها از اکسل</a>'
+               '<a class="btn gray" href="/items/costs/template.csv">دانلود قالب هزینه‌ها</a></div>'
+               if can(u, "cost") else ""))
     return ("html", layout(u, "تانکرها", body, "/items", c.query.get("msg")))
 
 
@@ -1117,9 +1122,12 @@ def h_item_view(c, iid):
                '<h2>هزینه‌های سمت مشتری</h2>%s<h2>هزینه‌های سمت محصول‌کننده</h2>%s'
                '<div class="actions"><button class="btn">ذخیره هزینه‌ها</button>'
                '<a class="btn gray" href="/items/%d/recalc">بازمحاسبه خودکار</a>'
-               '<a class="btn gray" href="/items/edit/%d">ویرایش مشخصات تانکر</a></div></form>'
+               '<a class="btn gray" href="/items/edit/%d">ویرایش مشخصات تانکر</a>'
+               '<a class="btn gray" href="/items/%d/producer/zero">صفر کردن سمت محصول‌کننده</a>'
+               '<a class="btn gray" href="/items/%d/producer/copy">کپی هزینه‌های مشتری به محصول‌کننده</a>'
+               '</div></form>'
                % (it["id"], cost_table("customer", "مشتری"), cost_table("producer", "محصول‌کننده"),
-                  it["id"], it["id"]))
+                  it["id"], it["id"], it["id"], it["id"]))
     else:
         tbl = ('<div class="card"><h2>هزینه‌های سمت مشتری</h2>%s<h2>هزینه‌های سمت محصول‌کننده</h2>%s</div>'
                % (cost_table("customer", "مشتری"), cost_table("producer", "محصول‌کننده")))
@@ -1738,6 +1746,339 @@ def h_items_import_post(c):
     return msg_ok(c, "/items", "%d تانکر وارد شد، %d سطر خطا داشت." % (n_ok, n_err))
 
 
+# ---------------- تنظیمات فاکتور و سربرگ ----------------
+COMPANY_KEYS = [("company_name", "نام شرکت"), ("company_phone", "شماره تماس"),
+                ("company_email", "ایمیل"), ("company_address", "آدرس"),
+                ("invoice_title", "عنوان فاکتور"), ("footer_text", "متن فوتر")]
+
+
+def settings_dict():
+    return {r["key"]: (r["value"] or "") for r in q("SELECT * FROM settings")}
+
+
+def set_setting(k, v):
+    ex("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, v))
+
+
+def h_settings(c):
+    r = need(c.user, "settings")
+    if r:
+        return r
+    st = settings_dict()
+    logo = st.get("logo", "")
+    prev = ""
+    if logo:
+        prev = ('<div class="f"><label>لوگوی فعلی</label>'
+                '<img src="%s" style="max-height:80px;background:#fff;border:1px solid #e2e8f0;'
+                'border-radius:8px;padding:6px"><br>'
+                '<label style="margin-top:8px;color:#b91c1c"><input type="checkbox" name="remove_logo" '
+                'value="1" style="width:auto"> حذف لوگو</label></div>' % logo)
+    else:
+        prev = '<p class="mut">لوگویی ثبت نشده است.</p>'
+    body = ('<h1>تنظیمات سربرگ و فوتر فاکتور</h1><div class="card">'
+            '<form method="post" action="/settings/save" enctype="multipart/form-data">'
+            '<div class="form-grid">'
+            + "".join(txt(k, lbl, st.get(k, "")) for k, lbl in COMPANY_KEYS)
+            + '</div><div class="f"><label>لوگوی شرکت (PNG یا JPG)</label>'
+              '<input type="file" name="logo" accept="image/png,image/jpeg,image/svg+xml" style="width:auto"></div>'
+            + prev +
+            '<div class="actions"><button class="btn">ذخیره تنظیمات</button>'
+            '<a class="btn gray" href="/invoices">فاکتورها</a></div></form></div>')
+    return ("html", layout(c.user, "تنظیمات فاکتور", body, "/settings", c.query.get("msg")))
+
+
+def h_settings_save(c):
+    r = need(c.user, "settings")
+    if r:
+        return r
+    for k, _ in COMPANY_KEYS:
+        set_setting(k, c.g(k))
+    if c.g("remove_logo"):
+        set_setting("logo", "")
+    raw = c.form.get("__logo") or b""
+    if raw:
+        if len(raw) > 900_000:
+            return msg_ok(c, "/settings", "لوگو بزرگ است (بیشتر از ۹۰۰ کیلوبایت) — کوچک‌تر کنید.")
+        import base64
+        head = raw[:16]
+        mime = "image/png"
+        if head[:2] == b"\xff\xd8":
+            mime = "image/jpeg"
+        elif head[:3] == b"GIF":
+            mime = "image/gif"
+        elif b"<svg" in raw[:400].lower():
+            mime = "image/svg+xml"
+        set_setting("logo", "data:%s;base64,%s" % (mime, base64.b64encode(raw).decode()))
+    return msg_ok(c, "/settings", "تنظیمات ذخیره شد.")
+
+
+# ---------------- سمت محصول‌کننده ----------------
+def h_producer_zero(c, iid):
+    r = need(c.user, "cost")
+    if r:
+        return r
+    ex("UPDATE item_costs SET amount_afn=0, amount_usd=0, manual=1 WHERE item_id=? AND side='producer'",
+       (int(iid),))
+    inv = q("SELECT invoice_id FROM items WHERE id=?", (int(iid),), one=True)
+    calc.recalc_invoice(inv["invoice_id"] if inv else None)
+    return msg_ok(c, "/items/%s" % iid, "همه اقلام سمت محصول‌کننده صفر شد.")
+
+
+def h_producer_copy(c, iid):
+    r = need(c.user, "cost")
+    if r:
+        return r
+    iid = int(iid)
+    for row in q("""SELECT * FROM item_costs WHERE item_id=? AND side='customer'""", (iid,)):
+        p = q("""SELECT * FROM item_costs WHERE item_id=? AND cost_type_id=? AND side='producer'""",
+              (iid, row["cost_type_id"]), one=True)
+        if p:
+            ex("UPDATE item_costs SET amount_afn=?, amount_usd=?, manual=1 WHERE id=?",
+               (row["amount_afn"], row["amount_usd"], p["id"]))
+        else:
+            ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual)
+                  VALUES(?,?,'producer',?,?,0,1)""",
+               (iid, row["cost_type_id"], row["amount_afn"], row["amount_usd"]))
+    inv = q("SELECT invoice_id FROM items WHERE id=?", (iid,), one=True)
+    calc.recalc_invoice(inv["invoice_id"] if inv else None)
+    return msg_ok(c, "/items/%d" % iid, "هزینه‌های مشتری به سمت محصول‌کننده کپی شد.")
+
+
+# ---------------- ورود گروهی هزینه‌ها از اکسل ----------------
+PRODUCER_SUFFIX = " (محصول‌کننده)"
+
+
+def cost_columns():
+    cols = []
+    for t in q("SELECT * FROM cost_types WHERE active=1 ORDER BY sort,id"):
+        if t["side"] in ("customer", "both"):
+            cols.append((t["name"], t, "customer"))
+        if t["side"] in ("producer", "both"):
+            cols.append((t["name"] + PRODUCER_SUFFIX, t, "producer"))
+    return cols
+
+
+def h_costs_import(c):
+    r = need(c.user, "cost")
+    if r:
+        return r
+    body = ('<h1>ورود گروهی هزینه‌ها از اکسل</h1><div class="card">'
+            '<p class="mut">محاسبات را در اکسل انجام دهید و نتیجه را با همین قالب وارد کنید. '
+            'ستون اول شماره بارنامه تانکر است؛ بقیه ستون‌ها نام هزینه‌ها. ستون‌هایی که آخرشان '
+            '<b>(محصول‌کننده)</b> دارد به سمت محصول‌کننده ثبت می‌شوند. خالی گذاشتن یک خانه یعنی '
+            '«دست نزن». هزینه‌های دالری و جنسی هم در قالب جداگانه هستند.</p>'
+            '<div class="actions"><a class="btn gray" href="/items/costs/template.csv">دانلود قالب هزینه‌ها</a></div>'
+            '<form method="post" action="/items/costs/import" enctype="multipart/form-data">'
+            '<div class="f"><label>فایل CSV</label><input type="file" name="file" accept=".csv,.txt" '
+            'style="width:auto"></div><div class="actions"><button class="btn">بارگذاری</button></div></form>'
+            '<p class="mut" style="margin-top:10px">یا محتوای CSV را اینجا بچسبانید:</p>'
+            '<form method="post" action="/items/costs/import"><div class="f">'
+            '<textarea name="csv" rows="9" placeholder="شماره_بارنامه,فواید عامه,محصولی,کمیسیون بارچالان"></textarea>'
+            '</div><div class="actions"><button class="btn">پردازش متن</button></div></form></div>')
+    return ("html", layout(c.user, "ورود هزینه‌ها", body, "/items", c.query.get("msg")))
+
+
+def h_costs_template(c):
+    r = need(c.user, "cost")
+    if r:
+        return r
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    cols = cost_columns()
+    w.writerow(["شماره_بارنامه"] + [name for name, _, _ in cols])
+    sample_item = q("SELECT waybill_no FROM items WHERE waybill_no IS NOT NULL ORDER BY id DESC LIMIT 1", one=True)
+    w.writerow([sample_item["waybill_no"] if sample_item else "10225"] + ["" for _ in cols])
+    data = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    return ("raw", ("text/csv; charset=utf-8", data, "attachment; filename=costs-template.csv"))
+
+
+def h_costs_import_post(c):
+    r = need(c.user, "cost")
+    if r:
+        return r
+    text = c.form.get("csv") or c.form.get("__file") or ""
+    if not text.strip():
+        return msg_ok(c, "/items/costs/import", "محتوایی برای پردازش نبود.")
+    cols = cost_columns()
+    by_header = {name: (t, side) for name, t, side in cols}
+    reader = csv.reader(io.StringIO(text.strip()))
+    header = next(reader, None) or []
+    header = [h.strip() for h in header]
+    plan = []
+    for i, h in enumerate(header[1:], start=1):
+        if h in by_header:
+            plan.append((i, by_header[h][0], by_header[h][1]))
+    if not plan:
+        return msg_ok(c, "/items/costs/import", "هیچ ستون هزینه‌ای در سطر اول شناخته نشد.")
+    n_rows = n_cells = n_err = 0
+    touched = set()
+    for row in reader:
+        if not row or not any(x.strip() for x in row):
+            continue
+        key = row[0].strip()
+        if not key:
+            continue
+        item = q("SELECT * FROM items WHERE waybill_no=?", (key,), one=True)
+        if not item and key.isdigit():
+            item = q("SELECT * FROM items WHERE id=?", (int(key),), one=True)
+        if not item:
+            n_err += 1
+            continue
+        n_rows += 1
+        for idx, ct, side in plan:
+            if idx >= len(row):
+                continue
+            val = str(row[idx]).replace(",", "").strip()
+            if val == "":
+                continue
+            try:
+                num = float(val)
+            except ValueError:
+                continue
+            existing = q("""SELECT * FROM item_costs WHERE item_id=? AND cost_type_id=? AND side=?""",
+                         (item["id"], ct["id"], side), one=True)
+            if ct["currency"] == "USD":
+                afn, usd, kg = (existing["amount_afn"] if existing else 0), num, (existing["qty_kg"] if existing else 0)
+            elif ct["currency"] == "KG":
+                afn, usd, kg = (existing["amount_afn"] if existing else 0), (existing["amount_usd"] if existing else 0), num
+            else:
+                afn, usd, kg = num, (existing["amount_usd"] if existing else 0), (existing["qty_kg"] if existing else 0)
+            if existing:
+                ex("UPDATE item_costs SET amount_afn=?, amount_usd=?, qty_kg=?, manual=1 WHERE id=?",
+                   (afn, usd, kg, existing["id"]))
+            else:
+                ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual)
+                      VALUES(?,?,?,?,?,?,1)""", (item["id"], ct["id"], side, afn, usd, kg))
+            n_cells += 1
+        touched.add(item["invoice_id"])
+    for inv_id in touched:
+        if inv_id:
+            calc.recalc_invoice(inv_id)
+    return msg_ok(c, "/items", "%d تانکر و %d خانه هزینه وارد شد؛ %d سطر پیدا نشد."
+                  % (n_rows, n_cells, n_err))
+
+
+# ---------------- فاکتور چاپی / PDF ----------------
+PRINT_CSS = """
+@page{size:A4;margin:12mm}
+*{box-sizing:border-box}
+body{font-family:Vazirmatn,Tahoma,sans-serif;direction:rtl;color:#111827;margin:0;background:#e5e7eb}
+.tools{position:sticky;top:0;background:#0d6b7a;padding:10px;text-align:center}
+.tools button{background:#fff;color:#0d6b7a;border:0;border-radius:8px;padding:8px 22px;font-size:14px;
+  font-family:inherit;cursor:pointer;font-weight:700}
+.sheet{background:#fff;width:210mm;min-height:297mm;margin:14px auto;padding:14mm;box-shadow:0 2px 14px #0002}
+.head{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #0d6b7a;
+  padding-bottom:10px;margin-bottom:14px;gap:16px}
+.head .co{display:flex;gap:12px;align-items:center}
+.head img{max-height:64px;max-width:150px;object-fit:contain}
+.head h1{margin:0;font-size:19px;color:#0d6b7a}
+.head .c{font-size:11px;color:#4b5563;line-height:1.7;margin-top:4px}
+.head .ttl{text-align:left}
+.head .ttl h2{margin:0 0 6px;font-size:16px;color:#111827}
+.head .ttl div{font-size:12px;color:#374151}
+.boxes{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:12px}
+.box{border:1px solid #d1d5db;border-radius:8px;padding:8px 10px;font-size:11.5px;line-height:1.8}
+.box b{display:block;font-size:11px;color:#0d6b7a;margin-bottom:3px;border-bottom:1px dashed #d1d5db;padding-bottom:3px}
+table{width:100%;border-collapse:collapse;font-size:11px}
+th,td{border:1px solid #d1d5db;padding:5px 6px;text-align:right}
+th{background:#f0fdfa;color:#0f766e;font-size:10.5px}
+td.n{font-family:Consolas,monospace;direction:ltr;text-align:left;white-space:nowrap}
+tbody tr:nth-child(even){background:#fafafa}
+.tot{margin-top:10px;display:flex;justify-content:flex-start}
+.tot table{width:62%}
+.tot td{font-weight:700}
+.tot tr:last-child td{background:#f0fdfa;color:#0f766e;font-size:12.5px}
+.sign{margin-top:26px;display:flex;justify-content:space-between;font-size:11px;color:#374151}
+.sign div{width:32%;border-top:1px dashed #9ca3af;padding-top:8px;text-align:center}
+.foot{border-top:2px solid #0d6b7a;margin-top:18px;padding-top:8px;font-size:10.5px;color:#4b5563;
+  display:flex;justify-content:space-between;gap:10px}
+.foot .f2{text-align:left}
+@media print{.tools{display:none}body{background:#fff}.sheet{margin:0;box-shadow:none;width:auto;min-height:auto;padding:0}}
+"""
+
+
+def h_invoice_print(c, iid):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    if u["role"] == "producer":
+        return ("html", layout(u, "دسترسی", '<div class="err">دسترسی ندارید.</div>'))
+    inv = q("SELECT * FROM invoices WHERE id=?", (int(iid),), one=True)
+    if not inv:
+        return ("html", layout(u, "یافت نشد", '<div class="err">فاکتور وجود ندارد.</div>'))
+    st = settings_dict()
+    con = q("SELECT * FROM contracts WHERE id=?", (inv["contract_id"],), one=True)
+    customer = acc_name(con["party_account_id"]) if con else "—"
+    producer = acc_name(inv["producer_account_id"])
+    items = q("SELECT * FROM items WHERE invoice_id=? ORDER BY id", (inv["id"],))
+    rows, tot_afn, tot_usd = [], 0, 0
+    for i, it in enumerate(items, start=1):
+        t = calc.item_totals(it["id"])
+        tot_afn += t["afn_customer"]
+        tot_usd += t["usd_customer"]
+        rows.append("<tr><td>%d</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
+                    "<td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td>"
+                    "<td class='n'>%s</td></tr>"
+                    % (i, esc(it["date"]), esc(it["waybill_no"] or ""), esc(it["driver_name"] or ""),
+                       esc(it["plate"] or ""), esc(prod_name(it["product_id"])),
+                       money(it["waybill_weight"]), money(it["product_weight"]),
+                       money(t["afn_customer"]), money(t["usd_customer"]), money(t["phys_kg"])))
+    misc_rows = []
+    for r in q("""SELECT ie.*, ct.name FROM invoice_expenses ie
+                  LEFT JOIN cost_types ct ON ct.id=ie.cost_type_id
+                  WHERE ie.invoice_id=? ORDER BY ie.id""", (inv["id"],)):
+        misc_rows.append("<tr><td>%s</td><td>%s</td><td class='n'>%s</td><td class='n'>%s</td></tr>"
+                         % (esc(r["name"] or "متفرقه"),
+                            "مشتری" if r["side"] == "customer" else "محصول‌کننده",
+                            money(r["amount_afn"]), money(r["amount_usd"])))
+    misc = ""
+    if misc_rows:
+        misc = ('<table style="margin-top:10px"><thead><tr><th>مصارف متفرقه فاکتور</th><th>سمت</th>'
+                '<th>افغانی</th><th>دالری</th></tr></thead><tbody>' + "".join(misc_rows) + "</tbody></table>")
+    logo = ('<img src="%s" alt="logo">' % st.get("logo")) if st.get("logo") else ""
+    foot = esc(st.get("footer_text", ""))
+    html = """<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<title>%(num)s</title><style>%(css)s</style></head><body>
+<div class="tools"><button onclick="window.print()">چاپ / ذخیره PDF</button></div>
+<div class="sheet">
+  <div class="head">
+    <div class="co">%(logo)s<div><h1>%(co)s</h1>
+      <div class="c">%(addr)s<br>تل: %(phone)s &nbsp;|&nbsp; ایمیل: %(email)s</div></div></div>
+    <div class="ttl"><h2>%(title)s</h2>
+      <div>شماره: <b>%(num)s</b></div><div>تاریخ: <b>%(date)s</b></div>
+      %(tr)s</div>
+  </div>
+  <div class="boxes">
+    <div class="box"><b>طرف قرارداد (مشتری)</b>%(customer)s<br><span style="color:#6b7280">قرارداد: %(conname)s</span></div>
+    <div class="box"><b>محصول‌کننده</b>%(producer)s</div>
+    <div class="box"><b>خلاصه</b>تعداد تانکر: %(n)s<br>وزن محصولی: %(kg)s کیلو<br>جنسی: %(phys)s کیلو</div>
+  </div>
+  <table><thead><tr><th>#</th><th>تاریخ</th><th>بارنامه</th><th>راننده</th><th>ترانزیت</th><th>نوع بار</th>
+    <th>وزن بارنامه</th><th>وزن محصولی</th><th>هزینه افغانی</th><th>هزینه دالری</th><th>جنسی (کیلو)</th>
+  </tr></thead><tbody>%(rows)s</tbody></table>
+  %(misc)s
+  <div class="tot"><table>
+    <tr><td>مجموع وزن محصولی</td><td class="n">%(kg)s کیلو</td></tr>
+    <tr><td>مجموع هزینه افغانی</td><td class="n">%(ta)s</td></tr>
+    <tr><td>مجموع هزینه دالری</td><td class="n">%(tu)s</td></tr>
+    <tr><td>بدهی جنسی (فیصدی مواد نفت)</td><td class="n">%(phys)s کیلو</td></tr>
+  </table></div>
+  <div class="sign"><div>امضای شرکت</div><div>امضای مشتری</div><div>امضای محصول‌کننده</div></div>
+  <div class="foot"><div>%(foot)s</div><div class="f2">%(co)s — %(phone)s<br>%(addr)s</div></div>
+</div></body></html>""" % {
+        "css": PRINT_CSS, "logo": logo, "co": esc(st.get("company_name", "")),
+        "addr": esc(st.get("company_address", "")), "phone": esc(st.get("company_phone", "")),
+        "email": esc(st.get("company_email", "")), "title": esc(st.get("invoice_title", "فاکتور")),
+        "num": esc(inv["number"]), "date": esc(inv["date"]),
+        "tr": '<div style="color:#b45309;font-size:11px">ترانشیپ دارد</div>' if inv["tranship"] else "",
+        "customer": esc(customer), "conname": esc(con["name"] if con else "—"),
+        "producer": esc(producer), "n": len(items), "kg": money(inv["total_kg"]),
+        "phys": money(inv["total_phys_kg"]), "rows": "".join(rows), "misc": misc,
+        "ta": money(tot_afn), "tu": money(tot_usd), "foot": foot,
+    }
+    return ("html", html)
+
+
 # ---------------- مسیرها ----------------
 ROUTES = [
     ("GET", r"^/login$", h_login_form), ("POST", r"^/login$", h_login),
@@ -1765,6 +2106,12 @@ ROUTES = [
     ("GET", r"^/invoices/(\d+)$", h_invoice_view),
     ("GET", r"^/items$", h_items), ("GET", r"^/items/new$", h_item_new),
     ("GET", r"^/items/import$", h_items_import), ("POST", r"^/items/import$", h_items_import_post),
+    ("GET", r"^/items/costs/import$", h_costs_import), ("POST", r"^/items/costs/import$", h_costs_import_post),
+    ("GET", r"^/items/costs/template\.csv$", h_costs_template),
+    ("GET", r"^/items/(\d+)/producer/zero$", h_producer_zero),
+    ("GET", r"^/items/(\d+)/producer/copy$", h_producer_copy),
+    ("GET", r"^/invoices/(\d+)/print$", h_invoice_print),
+    ("GET", r"^/settings$", h_settings), ("POST", r"^/settings/save$", h_settings_save),
     ("GET", r"^/items/template\.csv$", h_template),
     ("POST", r"^/items/bulk$", h_items_bulk), ("POST", r"^/items/costs/save$", h_item_costs_save),
     ("GET", r"^/items/edit/(\d+)$", h_item_edit), ("POST", r"^/items/save$", h_item_save),
@@ -1780,7 +2127,7 @@ ROUTES = [
 
 
 def parse_multipart(body, ctype):
-    """پارس ساده multipart برای آپلود فایل CSV."""
+    """پارس ساده multipart — مقدار هر فیلد به صورت بایت برمی‌گردد (برای آپلود لوگو)."""
     m = re.search(r"boundary=([^;]+)", ctype or "")
     if not m:
         return {}
@@ -1793,7 +2140,7 @@ def parse_multipart(body, ctype):
         name = re.search(rb'name="([^"]+)"', head)
         if not name:
             continue
-        out[name.group(1).decode()] = val.rstrip(b"\r\n-").decode("utf-8", "replace")
+        out[name.group(1).decode()] = val.rstrip(b"\r\n-")
     return out
 
 
@@ -1826,8 +2173,14 @@ class App(BaseHTTPRequestHandler):
         ctype = self.headers.get("Content-Type", "")
         if method == "POST":
             if "multipart/form-data" in ctype:
-                form = parse_multipart(body, ctype)
-                form["__file"] = form.get("file", "")
+                parts = parse_multipart(body, ctype)
+                for k, v in parts.items():
+                    if k in ("logo", "file"):
+                        form["__" + k] = v
+                        form[k] = v.decode("utf-8", "replace")
+                    else:
+                        form[k] = v.decode("utf-8", "replace")
+                form["__file"] = form.get("__file", b"").decode("utf-8", "replace")
             else:
                 form = {k: v[0] for k, v in urllib.parse.parse_qs(
                     body.decode("utf-8", "replace"), keep_blank_values=True).items()}
