@@ -131,7 +131,25 @@ NAV = [
 ]
 
 
-def layout(user, title, body, active=None, msg=None, err=None):
+PRINT_REPORT_CSS = """
+@page{size:A4 landscape;margin:12mm}
+body.printing{background:#fff}
+body.printing header,body.printing nav{display:none}
+body.printing main{padding:0;max-width:none}
+body.printing .phead{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:3px solid #0d6b7a;
+  padding-bottom:8px;margin-bottom:14px;font-size:13px}
+body.printing .pbrand{font-weight:700;color:#0d6b7a;font-size:16px}
+body.printing .pttl{text-align:left;font-weight:700;font-size:15px}
+body.printing .card{border:0;box-shadow:none;padding:0;margin:0 0 14px}
+body.printing table{font-size:10.5px}
+body.printing th,body.printing td{padding:4px 6px}
+body.printing a{color:#111827;text-decoration:none}
+body.printing .pfoot{border-top:2px solid #0d6b7a;margin-top:16px;padding-top:6px;font-size:10px;color:#4b5563}
+@media print{.noprint{display:none}}
+"""
+
+
+def layout(user, title, body, active=None, msg=None, err=None, p=False):
     if user:
         links = "".join(
             '<a href="%s" style="%s">%s</a>' % (u, "font-weight:700;text-decoration:underline" if u == active else "", esc(t))
@@ -146,10 +164,30 @@ def layout(user, title, body, active=None, msg=None, err=None):
         msgs += '<div class="err">%s</div>' % esc(err)
     if msg:
         msgs += '<div class="ok">%s</div>' % esc(msg)
+
+    # حالت چاپ/PDF گزارش‌ها (‎?print=1‎)
+    if p:
+        st = settings_dict()
+        head = ('<div class="phead"><div class="pbrand">%s<br><span class="mut" style="font-size:11px">'
+                '%s | %s</span></div><div class="pttl">%s<BR><span class="mut" style="font-size:11px">'
+                'تاریخ چاپ: %s</span></div></div>'
+                % (esc(st.get("company_name", "")), esc(st.get("company_phone", "")),
+                   esc(st.get("company_address", "")), esc(title), esc(J.today_j())))
+        bar = ''
+        body = head + body
+        msgs = ('<div class="noprint" style="text-align:left;margin-bottom:8px">'
+                '<button class="btn" onclick="window.print()">چاپ / ذخیره PDF</button></div>')
+        tail = ('<div class="pfoot">%s</div>' % esc(st.get("footer_text", "")))
+    else:
+        if user and active == "/reports":
+            body = ('<div class="noprint actions"><button class="btn gray" onclick="var u=new URL(location.href);'
+                    'u.searchParams.set(\'print\',\'1\');location.href=u;">چاپ / PDF این گزارش</button></div>'
+                    + body)
+        tail = ''
     return ('<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            "<title>%s</title><style>%s</style></head><body>%s<main>%s%s</main></body></html>"
-            % (esc(title), CSS, bar, msgs, body))
+            "<title>%s</title><style>%s%s</style></head><body class=\"%s\">%s<main>%s%s%s</main></body></html>"
+            % (esc(title), CSS, PRINT_REPORT_CSS if p else "", "printing" if p else "", bar, msgs, body, tail))
 
 
 def rows_to_table(rows, cols, total_row=None, empty="موردی ثبت نشده است."):
@@ -765,6 +803,8 @@ def h_invoice_save(c):
     if r:
         return r
     d = J.fmt(c.gj("date"))
+    if period_locked(d):
+        return lock_error(c, d, "/invoices")
     cid = c.gi("contract_id") or None
     if not cid:
         return ("html", layout(c.user, "خطا", '<div class="err">قرارداد الزامی است.</div>'))
@@ -1031,6 +1071,8 @@ def h_item_save(c):
     if r:
         return r
     d = J.fmt(c.gj("date"))
+    if period_locked(d):
+        return lock_error(c, d, "/items")
     inv_id = c.gi("invoice_id") or None
     prod = c.gi("producer_account_id") or None
     if inv_id and not prod:
@@ -1351,6 +1393,9 @@ def h_journal_save(c):
     r = need(c.user, "journal")
     if r:
         return r
+    d = J.fmt(c.gj("date"))
+    if period_locked(d):
+        return lock_error(c, d, "/journal")
     if c.gi("debit_account_id") == c.gi("credit_account_id"):
         return ("html", layout(c.user, "خطا", '<div class="err">حساب بدهکار و بستانکار نباید یکی باشد.</div>'))
     ex("""INSERT INTO journal(date,note,debit_account_id,credit_account_id,amount_afn,amount_usd,
@@ -1496,7 +1541,7 @@ def h_rep_contract(c):
               '<div class="kpi" style="border-color:#0d6b7a"><span class="mut">مانده نهایی افغانی</span><b>%s</b></div>'
               '<div class="kpi" style="border-color:#0d6b7a"><span class="mut">مانده نهایی دالری</span><b>%s</b></div>'
               '</div>' % (money(tot_d_a), money(tot_c_a), money(bal_a), money(bal_u)))
-    return ("html", layout(u, "گزارش قرارداد", body, "/reports"))
+    return ("html", layout(u, "گزارش قرارداد", body, "/reports", p=bool(c.query.get("print"))))
 
 
 def h_rep_account(c):
@@ -1546,7 +1591,7 @@ def h_rep_account(c):
               '<div class="kpi"><span class="mut">مانده افغانی</span><b>%s</b></div>'
               '<div class="kpi"><span class="mut">مانده دالری</span><b>%s</b></div></div>'
               % (money(bal_a), money(bal_u)))
-    return ("html", layout(u, "گزارش حساب", body, "/reports"))
+    return ("html", layout(u, "گزارش حساب", body, "/reports", p=bool(c.query.get("print"))))
 
 
 def h_rep_oil(c):
@@ -1573,7 +1618,7 @@ def h_rep_oil(c):
             + rows_to_table(rows, [("name", "حساب"), ("type", "نوع"), ("d", "جنسی بدهکار (کیلو)", "num"),
                                    ("c", "رسید جنسی (کیلو)", "num"), ("r", "جنس گرفته‌شده (کیلو)", "num"),
                                    ("bal", "مانده جنسی (کیلو)", "num")]))
-    return ("html", layout(u, "بدهی جنسی", body, "/reports"))
+    return ("html", layout(u, "بدهی جنسی", body, "/reports", p=bool(c.query.get("print"))))
 
 
 def h_rep_balances(c):
@@ -1602,7 +1647,7 @@ def h_rep_balances(c):
                                           rows_to_table(rows, [("name", "حساب", "", True), ("afn", "مانده افغانی", "num"),
                                                                ("usd", "مانده دالری", "num"), ("st", "وضعیت")]),
                                           money(ta), money(tu)))
-    return ("html", layout(u, "مانده حساب‌ها", '<h1>مانده همه حساب‌ها</h1>' + "".join(sections), "/reports"))
+    return ("html", layout(u, "مانده حساب‌ها", '<h1>مانده همه حساب‌ها</h1>' + "".join(sections), "/reports", p=bool(c.query.get("print"))))
 
 
 def account_full_balance(aid):
@@ -1663,7 +1708,7 @@ def h_rep_profit(c):
               '<div class="kpi" style="border-color:#0d6b7a"><span class="mut">مفاد افغانی سال</span><b>%s</b></div>'
               '<div class="kpi" style="border-color:#0d6b7a"><span class="mut">مفاد دالری سال</span><b>%s</b></div>'
               '</div>' % (money(tot[0]), money(tot[1]), money(tot[3]), money(tot[1] - tot[3]), money(tot[2] - tot[4])))
-    return ("html", layout(u, "مفاد و ضرر", body, "/reports"))
+    return ("html", layout(u, "مفاد و ضرر", body, "/reports", p=bool(c.query.get("print"))))
 
 
 # ---------------- ورود گروهی از اکسل/CSV ----------------
@@ -1811,6 +1856,31 @@ COMPANY_KEYS = [("company_name", "نام شرکت"), ("company_phone", "شمار
                 ("invoice_title", "عنوان فاکتور"), ("footer_text", "متن فوتر")]
 
 
+def get_lock_date():
+    """تاریخی که اسناد تا آن قفل شده‌اند (جلالی) یا رشته خالی."""
+    r = q("SELECT value FROM settings WHERE key='lock_date'", one=True)
+    return ((r["value"] if r else "") or "").strip()
+
+
+def period_locked(d):
+    """آیا تاریخ داده‌شده در دوره بسته‌شده است؟"""
+    lk = get_lock_date()
+    if not lk:
+        return False
+    try:
+        return J.key(J.parse(d)) <= J.key(J.parse(lk))
+    except Exception:
+        return False
+
+
+def lock_error(c, d, back="/"):
+    return ("html", layout(c.user, "دوره قفل است",
+                           '<div class="err">دوره مالی تا تاریخ %s بسته شده و ثبت/تغییر سند در آن مجاز نیست. '
+                           'اگر لازم است، از «تنظیمات فاکتور» تاریخ قفل را عقب ببرید.</div>'
+                           '<div class="actions"><a class="btn gray" href="%s">بازگشت</a></div>'
+                           % (esc(get_lock_date()), esc(back))))
+
+
 def settings_dict():
     return {r["key"]: (r["value"] or "") for r in q("SELECT * FROM settings")}
 
@@ -1838,6 +1908,8 @@ def h_settings(c):
             '<form method="post" action="/settings/save" enctype="multipart/form-data">'
             '<div class="form-grid">'
             + "".join(txt(k, lbl, st.get(k, "")) for k, lbl in COMPANY_KEYS)
+            + txt("lock_date", "قفل اسناد تا تاریخ (جلالی)", st.get("lock_date", ""),
+                  hint="مثلاً 1405/06/31 — ثبت و تغییر فاکتور، تانکر و روزنامه تا این تاریخ بسته می‌شود. خالی = بدون قفل")
             + '</div><div class="f"><label>لوگوی شرکت (PNG، JPG یا SVG)</label>'
               '<input type="file" name="logo" accept="image/png,image/jpeg,image/svg+xml" style="width:auto"></div>'
             + prev +
@@ -1852,6 +1924,13 @@ def h_settings_save(c):
         return r
     for k, _ in COMPANY_KEYS:
         set_setting(k, c.g(k))
+    lk = c.g("lock_date").strip()
+    if lk:
+        try:
+            lk = J.fmt(J.parse(lk))
+        except Exception:
+            return msg_ok(c, "/settings", "تاریخ قفل معتبر نیست (نمونه: 1405/06/31).")
+    set_setting("lock_date", lk)
     if c.g("remove_logo"):
         set_setting("logo", "")
     raw = c.form.get("__logo") or b""

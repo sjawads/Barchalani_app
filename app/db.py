@@ -387,7 +387,7 @@ def seed():
                      ("company_email", "info@example.com"), ("company_address", "هرات، افغانستان"),
                      ("invoice_title", "فاکتور خدمات بارچالانی"),
                      ("footer_text", "از همکاری شما سپاسگزاریم."), ("logo", ""),
-                     ("invoice_prefix", "SM"), ("sarraf_base", "100000")]:
+                     ("invoice_prefix", "SM"), ("sarraf_base", "100000"), ("lock_date", "")]:
             c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, v))
 
         # نرخ ارز نمونه
