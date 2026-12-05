@@ -172,7 +172,7 @@ def layout(user, title, body, active=None, msg=None, err=None, p=False):
                 '%s | %s</span></div><div class="pttl">%s<BR><span class="mut" style="font-size:11px">'
                 'تاریخ چاپ: %s</span></div></div>'
                 % (esc(st.get("company_name", "")), esc(st.get("company_phone", "")),
-                   esc(st.get("company_address", "")), esc(title), esc(J.today_j())))
+                   esc(st.get("company_address", "")), esc(title), esc(J.fmt(J.today_j()))))
         bar = ''
         body = head + body
         msgs = ('<div class="noprint" style="text-align:left;margin-bottom:8px">'
@@ -1889,6 +1889,31 @@ def set_setting(k, v):
     ex("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, v))
 
 
+def h_backup_download(c):
+    """دانلود یک نسخه سالم از دیتابیس (فقط مدیر) — با sqlite backup API."""
+    r = need(c.user, "settings")
+    if r:
+        return r
+    import sqlite3 as _s
+    import tempfile
+    from db import DB_PATH
+    tmp = os.path.join(tempfile.gettempdir(), "barchalani-backup-%d.db" % os.getpid())
+    src = _s.connect(DB_PATH)
+    dst = _s.connect(tmp)
+    with dst:
+        src.backup(dst)
+    dst.close()
+    src.close()
+    with open(tmp, "rb") as f:
+        data = f.read()
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    stamp = J.fmt(J.today_j()).replace("/", "-")
+    return ("raw", ("application/x-sqlite3", data, "attachment; filename=barchalani-%s.db" % stamp))
+
+
 def h_settings(c):
     r = need(c.user, "settings")
     if r:
@@ -1914,7 +1939,13 @@ def h_settings(c):
               '<input type="file" name="logo" accept="image/png,image/jpeg,image/svg+xml" style="width:auto"></div>'
             + prev +
             '<div class="actions"><button class="btn">ذخیره تنظیمات</button>'
-            '<a class="btn gray" href="/invoices">فاکتورها</a></div></form></div>')
+            '<a class="btn gray" href="/invoices">فاکتورها</a>'
+            '<a class="btn gray" href="/settings/backup.db">دانلود بکاپ دیتابیس</a></div></form></div>'
+            '<div class="card"><h2>بکاپ خودکار</h2><p class="mut">روی سرور یک بار این را در crontab بگذارید تا هر شب '
+            'بکاپ گرفته و ۳۰ نسخه آخر نگه داشته شود:</p>'
+            '<pre style="background:#0f172a;color:#e2e8f0;padding:10px;border-radius:8px;overflow:auto;direction:ltr">'
+            '0 2 * * *  /path/to/barchalani/backup.sh >> /var/log/barchalani-backup.log 2>&1</pre>'
+            '<p class="mut">بازگردانی: فایل بکاپ را به جای data/barchalani.db بگذارید و سرور را دوباره اجرا کنید.</p></div>')
     return ("html", layout(c.user, "تنظیمات فاکتور", body, "/settings", c.query.get("msg")))
 
 
@@ -2284,6 +2315,7 @@ ROUTES = [
     ("GET", r"^/items/(\d+)/producer/copy$", h_producer_copy),
     ("GET", r"^/invoices/(\d+)/print$", h_invoice_print),
     ("GET", r"^/settings$", h_settings), ("POST", r"^/settings/save$", h_settings_save),
+    ("GET", r"^/settings/backup\.db$", h_backup_download),
     ("GET", r"^/items/template\.csv$", h_template),
     ("POST", r"^/items/bulk$", h_items_bulk), ("POST", r"^/items/costs/save$", h_item_costs_save),
     ("GET", r"^/items/edit/(\d+)$", h_item_edit), ("POST", r"^/items/save$", h_item_save),
