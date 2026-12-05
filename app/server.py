@@ -1483,6 +1483,7 @@ def h_reports(c):
         ("/reports/oil", "بدهی جنسی (فیصدی مواد نفت)", "جنسی بدهکار منهای رسیدات"),
         ("/reports/balances", "مانده همه حساب‌ها", "به تفکیک مشتری، صرافی، اشخاص"),
         ("/reports/profit", "مفاد و ضرر ماهانه / سال مالی", "درآمد مشتری منهای هزینه محصول‌کننده"),
+        ("/reports/bilanse", "بیلانس (دارایی و بدهی)", "مانده حساب‌ها در دو طرف + مفاد دوره"),
     ]
     body = '<h1>گزارش‌ها</h1><div class="grid">' + "".join(
         '<a class="kpi" href="%s" style="text-decoration:none;color:inherit"><b style="font-size:15px">%s</b>'
@@ -1650,18 +1651,97 @@ def h_rep_balances(c):
     return ("html", layout(u, "مانده حساب‌ها", '<h1>مانده همه حساب‌ها</h1>' + "".join(sections), "/reports", p=bool(c.query.get("print"))))
 
 
-def account_full_balance(aid):
+def account_full_balance(aid, d0=None, d1=None):
+    """مانده حساب؛ اگر d0/d1 داده شود فقط اسناد همان بازه (جلالی، رشته‌ای) حساب می‌شود."""
+    rng_i = rng_j = ""
+    pi, pj = [aid], [aid]
+    if d0 and d1:
+        rng_i = " AND i.date BETWEEN ? AND ?"
+        rng_j = " AND date BETWEEN ? AND ?"
     inv_d = q("""SELECT COALESCE(SUM(i.total_afn_customer),0) a, COALESCE(SUM(i.total_usd_customer),0) u
-                 FROM invoices i JOIN contracts ct ON ct.id=i.contract_id WHERE ct.party_account_id=?""",
-              (aid,), one=True)
+                 FROM invoices i JOIN contracts ct ON ct.id=i.contract_id WHERE ct.party_account_id=?"""
+              + rng_i, tuple(pi + ([d0, d1] if rng_i else [])), one=True)
     inv_c = q("""SELECT COALESCE(SUM(total_afn_producer),0) a, COALESCE(SUM(total_usd_producer),0) u
-                 FROM invoices WHERE producer_account_id=?""", (aid,), one=True)
+                 FROM invoices i WHERE producer_account_id=?""" + rng_i,
+              tuple(pi + ([d0, d1] if rng_i else [])), one=True)
     dr = q("""SELECT COALESCE(SUM(amount_afn),0) a, COALESCE(SUM(amount_usd),0) u FROM journal
-              WHERE debit_account_id=?""", (aid,), one=True)
+              WHERE debit_account_id=?""" + rng_j,
+           tuple(pj + ([d0, d1] if rng_j else [])), one=True)
     cr = q("""SELECT COALESCE(SUM(amount_afn),0) a, COALESCE(SUM(amount_usd),0) u FROM journal
-              WHERE credit_account_id=?""", (aid,), one=True)
+              WHERE credit_account_id=?""" + rng_j,
+           tuple(pj + ([d0, d1] if rng_j else [])), one=True)
     return {"afn": inv_d["a"] + dr["a"] - inv_c["a"] - cr["a"],
             "usd": inv_d["u"] + dr["u"] - inv_c["u"] - cr["u"]}
+
+
+def h_rep_bilanse(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    g = guard_read(u, "report", "گزارش‌ها")
+    if g:
+        return g
+    fy = c.gi("fy")
+    fy_now = J.fiscal_year(J.today_j())
+    d0 = d1 = None
+    if fy:
+        d0, d1 = J.fy_range(fy)
+    assets, liabs = [], []
+    ta = tl = tau = tlu = 0.0
+    for a in q("SELECT * FROM accounts ORDER BY type,name"):
+        bal = account_full_balance(a["id"], d0, d1)
+        if abs(bal["afn"]) < 0.01 and abs(bal["usd"]) < 0.01:
+            continue
+        row = dict(name='<a href="/reports/account?account_id=%d">%s</a>' % (a["id"], esc(a["name"])),
+                   type=esc(ACC_TYPE.get(a["type"], a["type"])),
+                   afn=money(abs(bal["afn"])), usd=money(abs(bal["usd"])), st="بسته" if a["closed"] else "")
+        if bal["afn"] >= 0:
+            assets.append(row); ta += bal["afn"]; tau += bal["usd"]
+        else:
+            liabs.append(row); tl += -bal["afn"]; tlu += -bal["usd"]
+    # مفاد دوره از فاکتورها
+    cond, args = "", []
+    if d0:
+        cond, args = " WHERE date BETWEEN ? AND ?", [d0, d1]
+    inv = q("""SELECT COALESCE(SUM(total_afn_customer),0) ra, COALESCE(SUM(total_usd_customer),0) ru,
+                      COALESCE(SUM(total_afn_producer),0) ca, COALESCE(SUM(total_usd_producer),0) cu
+               FROM invoices""" + cond, tuple(args), one=True)
+    prof_a = inv["ra"] - inv["ca"]
+    prof_u = inv["ru"] - inv["cu"]
+    diff = ta - tl - prof_a
+    cols = [("name", "حساب", "", True), ("type", "نوع"), ("afn", "افغانی", "num"),
+            ("usd", "دالری", "num"), ("st", "")]
+    years = [r["y"] for r in q("SELECT DISTINCT substr(date,1,4) y FROM invoices ORDER BY y DESC") if r["y"]]
+    years = sorted(set([str(fy_now)] + [str(y) for y in years]), reverse=True)
+    opts = "".join('<option value="%s"%s>سال مالی %s</option>'
+                   % (y, " selected" if str(y) == str(fy) else "", y) for y in years)
+    if abs(diff) > 1:
+        check = '<div class="err">تفاوت کنترل: %s افغانی (باید صفر باشد)</div>' % money(diff)
+    else:
+        check = '<div class="ok">کنترل شد: دارایی‌ها = بدهی‌ها + مفاد دوره ✅</div>'
+    body = (
+        '<h1>بیلانس — دارایی و بدهی</h1>'
+        '<div class="card"><form method="get" class="actions">'
+        '<select name="fy" style="width:auto"><option value="0">همه دوره‌ها (تا امروز)</option>'
+        + opts +
+        '</select><button class="btn">نمایش</button></form>'
+        '<p class="mut">در این کار حساب‌ها همان اشخاص‌اند: مانده مثبت = دارایی (طلب ما از مشتری/صرافی) و '
+        'مانده منفی = بدهی (طلب محصول‌کننده و دیگران از ما). مفاد دوره هم به عنوان سرمایه آورده شده '
+        'تا دو طرف برابر شوند.</p></div>'
+        '<div class="grid">'
+        '<div class="kpi"><span class="mut">مجموع دارایی (افغانی)</span><b>' + money(ta) + '</b></div>'
+        '<div class="kpi"><span class="mut">مجموع بدهی (افغانی)</span><b>' + money(tl) + '</b></div>'
+        '<div class="kpi" style="border-color:#0d6b7a"><span class="mut">مفاد دوره (افغانی)</span><b>'
+        + money(prof_a) + '</b></div>'
+        '<div class="kpi"><span class="mut">مجموع دالری (دارایی / بدهی)</span><b>'
+        + money(tau) + ' / ' + money(tlu) + '</b></div>'
+        '</div>'
+        '<div class="card"><h2>دارایی‌ها — مانده بدهکار</h2>' + rows_to_table(assets, cols)
+        + '<div class="actions"><b>مجموع دارایی: ' + money(ta) + ' افغانی / ' + money(tau) + ' دالری</b></div></div>'
+        '<div class="card"><h2>بدهی‌ها — مانده بستانکار</h2>' + rows_to_table(liabs, cols)
+        + '<div class="actions"><b>مجموع بدهی: ' + money(tl) + ' افغانی / ' + money(tlu) + ' دالری</b></div></div>'
+        + check)
+    return ("html", layout(u, "بیلانس", body, "/reports", p=bool(c.query.get("print"))))
 
 
 def h_rep_profit(c):
@@ -2327,6 +2407,7 @@ ROUTES = [
     ("GET", r"^/reports$", h_reports), ("GET", r"^/reports/contract$", h_rep_contract),
     ("GET", r"^/reports/account$", h_rep_account), ("GET", r"^/reports/oil$", h_rep_oil),
     ("GET", r"^/reports/balances$", h_rep_balances), ("GET", r"^/reports/profit$", h_rep_profit),
+    ("GET", r"^/reports/bilanse$", h_rep_bilanse),
 ]
 
 
