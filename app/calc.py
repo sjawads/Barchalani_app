@@ -57,8 +57,6 @@ def compute_rows(item):
 
     per_ton_mode = (ct == "per_ton")
     if not per_ton_mode:
-        add("محصولی", "product_coef", "AFN", "customer",
-            afn=w * float(product["coef_product"]))
         add("فواید عامه", "fawaed", "AFN", "customer", afn=liters * 2 + 1250)
         add("ف.م.ن ۶۰ پول", "fnm60cash", "AFN", "customer",
             afn=(qty_phys / TON) * market * rate, kg=qty_phys)
@@ -116,6 +114,15 @@ def apply_costs(item_id):
         ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual)
               VALUES(?,?,?,?,?,?,0)""",
            (item_id, r["cost_type_id"], r["side"], r["amount_afn"], r["amount_usd"], r["qty_kg"]))
+    # انواع «دستی» (مثل محصولی) فرمول ندارند؛ ردیف صفر با manual=1 ساخته می‌شود تا
+    # در صفحه تانکر قابل ورود باشد و با بازمحاسبه بعدی پاک نشود.
+    for t in q("SELECT id, side FROM cost_types WHERE active=1 AND rule='manual'"):
+        sides = ["customer", "producer"] if t["side"] == "both" else [t["side"]]
+        for sd in sides:
+            if (t["id"], sd) in kept:
+                continue
+            ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual)
+                  VALUES(?,?,?,0,0,0,1)""", (item_id, t["id"], sd))
     recalc_invoice(item["invoice_id"])
 
 

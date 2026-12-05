@@ -1671,18 +1671,76 @@ CSV_COLS = ["تاریخ", "شماره_بارنامه", "راننده", "شمار
             "وزن_بارنامه", "وزن_محصولی", "بندر", "مالک_بار", "فاکتور", "مبدا"]
 
 
+def sheet_rows(raw, filename=""):
+    """سطرهای جدول را از CSV یا XLSX برمی‌گرداند (raw: bytes یا str)."""
+    if isinstance(raw, str):
+        return [row for row in csv.reader(io.StringIO(raw.lstrip("\ufeff")))]
+    name = (filename or "").lower()
+    if name.endswith((".xlsx", ".xlsm", ".xltx")) or raw[:2] == b"PK":
+        try:
+            import openpyxl
+        except ImportError:
+            raise RuntimeError("برای خواندن مستقیم فایل اکسل، کتابخانه openpyxl روی سرور نصب نیست. "
+                               "یا `pip install openpyxl` را اجرا کنید یا فایل را CSV ذخیره کنید.")
+        wb = openpyxl.load_workbook(io.BytesIO(raw), data_only=True, read_only=True)
+        ws = wb[wb.sheetnames[0]]
+        out = []
+        for row in ws.iter_rows(values_only=True):
+            cells = []
+            for v in row:
+                if v is None:
+                    cells.append("")
+                elif isinstance(v, float) and v.is_integer():
+                    cells.append(str(int(v)))
+                else:
+                    cells.append(str(v))
+            if any(c.strip() for c in cells):
+                out.append(cells)
+        return out
+    return [row for row in csv.reader(io.StringIO(raw.decode("utf-8-sig", "replace")))]
+
+
+def xlsx_bytes(header, sample, widths=None, title="Sheet1"):
+    """ساخت فایل اکسل با سربرگ رنگی و راست‌به‌چپ."""
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = title
+    ws.sheet_view.rightToLeft = True
+    ws.append(header)
+    ws.append(sample)
+    fill = PatternFill("solid", start_color="0D6B7A", end_color="0D6B7A")
+    for i, cell in enumerate(ws[1], start=1):
+        cell.font = Font(bold=True, color="FFFFFF", size=10)
+        cell.fill = fill
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.column_dimensions[get_column_letter(i)].width = (widths[i - 1] if widths and i <= len(widths) else 16)
+    ws.row_dimensions[1].height = 28
+    for row in ws.iter_rows(min_row=1, max_row=2):
+        for cell in row:
+            cell.alignment = Alignment(horizontal="right", vertical="center", wrap_text=False)
+    ws.freeze_panes = "A2"
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 def h_items_import(c):
     r = need(c.user, "item")
     if r:
         return r
     body = ('<h1>ورود گروهی تانکرها</h1><div class="card">'
-            '<p class="mut">فایل CSV را (با کدگذاری UTF-8) از اکسل ذخیره کنید. ستون‌ها: '
+            '<p class="mut">فایل اکسل (xlsx) را مستقیم بارگذاری کنید — یا CSV با کدگذاری UTF-8. ستون‌ها: '
             + "، ".join(esc(x) for x in CSV_COLS) +
             '. طبق درخواست شما، هزینه‌های تانکرهای وارد‌شده <b>صفر</b> ثبت می‌شوند و بعداً توسط '
             'حسابدار/محصول‌کننده پر می‌شوند.</p>'
-            '<div class="actions"><a class="btn gray" href="/items/template.csv">دانلود قالب</a></div>'
+            '<div class="actions"><a class="btn gray" href="/items/template.xlsx">دانلود قالب اکسل</a>'
+            '<a class="btn gray" href="/items/template.csv">قالب CSV</a></div>'
             '<form method="post" action="/items/import" enctype="multipart/form-data">'
-            '<div class="f"><label>فایل CSV</label><input type="file" name="file" accept=".csv,.txt" style="width:auto"></div>'
+            '<div class="f"><label>فایل اکسل (xlsx) یا CSV</label>'
+            '<input type="file" name="file" accept=".xlsx,.xlsm,.csv,.txt" style="width:auto"></div>'
             '<div class="actions"><button class="btn">بارگذاری</button></div></form>'
             '<p class="mut" style="margin-top:10px">اگر آپلود فایل کار نکرد، محتوای CSV را اینجا بچسبانید:</p>'
             '<form method="post" action="/items/import"><div class="f"><textarea name="csv" rows="8" '
@@ -1706,14 +1764,15 @@ def h_items_import_post(c):
     r = need(c.user, "item")
     if r:
         return r
-    text = c.form.get("csv", "")
-    raw = c.form.get("__file", "")
-    if raw:
-        text = raw
-    if not text.strip():
+    raw = c.form.get("__file", b"") or c.form.get("csv", "")
+    if not (raw.strip() if isinstance(raw, str) else raw.strip()):
         return msg_ok(c, "/items/import", "محتوایی برای پردازش نبود.")
     n_ok = n_err = 0
-    reader = csv.reader(io.StringIO(text.strip()))
+    try:
+        rows = sheet_rows(raw, "file.xlsx" if raw[:2] == b"PK" else "")
+    except RuntimeError as e:
+        return msg_ok(c, "/items/import", str(e))
+    reader = iter(rows)
     header = next(reader, None)
     for row in reader:
         if not row or not any(x.strip() for x in row):
@@ -1779,7 +1838,7 @@ def h_settings(c):
             '<form method="post" action="/settings/save" enctype="multipart/form-data">'
             '<div class="form-grid">'
             + "".join(txt(k, lbl, st.get(k, "")) for k, lbl in COMPANY_KEYS)
-            + '</div><div class="f"><label>لوگوی شرکت (PNG یا JPG)</label>'
+            + '</div><div class="f"><label>لوگوی شرکت (PNG، JPG یا SVG)</label>'
               '<input type="file" name="logo" accept="image/png,image/jpeg,image/svg+xml" style="width:auto"></div>'
             + prev +
             '<div class="actions"><button class="btn">ذخیره تنظیمات</button>'
@@ -1867,15 +1926,42 @@ def h_costs_import(c):
             'ستون اول شماره بارنامه تانکر است؛ بقیه ستون‌ها نام هزینه‌ها. ستون‌هایی که آخرشان '
             '<b>(محصول‌کننده)</b> دارد به سمت محصول‌کننده ثبت می‌شوند. خالی گذاشتن یک خانه یعنی '
             '«دست نزن». هزینه‌های دالری و جنسی هم در قالب جداگانه هستند.</p>'
-            '<div class="actions"><a class="btn gray" href="/items/costs/template.csv">دانلود قالب هزینه‌ها</a></div>'
+            '<div class="actions"><a class="btn gray" href="/items/costs/template.xlsx">دانلود قالب اکسل هزینه‌ها</a>'
+            '<a class="btn gray" href="/items/costs/template.csv">قالب CSV</a></div>'
             '<form method="post" action="/items/costs/import" enctype="multipart/form-data">'
-            '<div class="f"><label>فایل CSV</label><input type="file" name="file" accept=".csv,.txt" '
-            'style="width:auto"></div><div class="actions"><button class="btn">بارگذاری</button></div></form>'
+            '<div class="f"><label>فایل اکسل (xlsx) یا CSV</label><input type="file" name="file" '
+            'accept=".xlsx,.xlsm,.csv,.txt" style="width:auto"></div>'
+            '<div class="actions"><button class="btn">بارگذاری</button></div></form>'
+
             '<p class="mut" style="margin-top:10px">یا محتوای CSV را اینجا بچسبانید:</p>'
             '<form method="post" action="/items/costs/import"><div class="f">'
             '<textarea name="csv" rows="9" placeholder="شماره_بارنامه,فواید عامه,محصولی,کمیسیون بارچالان"></textarea>'
             '</div><div class="actions"><button class="btn">پردازش متن</button></div></form></div>')
     return ("html", layout(c.user, "ورود هزینه‌ها", body, "/items", c.query.get("msg")))
+
+
+def h_template_xlsx(c):
+    r = need(c.user, "item")
+    if r:
+        return r
+    data = xlsx_bytes(list(CSV_COLS),
+                      ["1405/03/11", "10225", "علی رضا", "0799252525", "42AB253", "گاز مایع",
+                       "25000", "25050", "تورغندی", "شرکت محمدی", "", "کابل"],
+                      widths=[13, 12, 16, 14, 12, 14, 13, 13, 14, 18, 18, 14], title="تانکرها")
+    return ("raw", ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data,
+                    "attachment; filename=items-template.xlsx"))
+
+
+def h_costs_template_xlsx(c):
+    r = need(c.user, "cost")
+    if r:
+        return r
+    cols = cost_columns()
+    widths = [14] + [max(12, min(26, len(n) + 4)) for n, _, _ in cols]
+    data = xlsx_bytes(["شماره_بارنامه"] + [n for n, _, _ in cols],
+                      ["10225"] + ["" for _ in cols], widths=widths, title="هزینه‌ها")
+    return ("raw", ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data,
+                    "attachment; filename=costs-template.xlsx"))
 
 
 def h_costs_template(c):
@@ -1896,13 +1982,18 @@ def h_costs_import_post(c):
     r = need(c.user, "cost")
     if r:
         return r
-    text = c.form.get("csv") or c.form.get("__file") or ""
-    if not text.strip():
+    raw = c.form.get("__file", b"") or c.form.get("csv", "")
+    if not (raw.strip() if isinstance(raw, str) else raw.strip()):
         return msg_ok(c, "/items/costs/import", "محتوایی برای پردازش نبود.")
     cols = cost_columns()
     by_header = {name: (t, side) for name, t, side in cols}
-    reader = csv.reader(io.StringIO(text.strip()))
-    header = next(reader, None) or []
+    try:
+        rows = sheet_rows(raw, "file.xlsx" if raw[:2] == b"PK" else "")
+    except RuntimeError as e:
+        return msg_ok(c, "/items/costs/import", str(e))
+    if not rows:
+        return msg_ok(c, "/items/costs/import", "فایل خالی بود.")
+    header = [str(x).strip() for x in rows[0]]
     header = [h.strip() for h in header]
     plan = []
     for i, h in enumerate(header[1:], start=1):
@@ -1912,10 +2003,10 @@ def h_costs_import_post(c):
         return msg_ok(c, "/items/costs/import", "هیچ ستون هزینه‌ای در سطر اول شناخته نشد.")
     n_rows = n_cells = n_err = 0
     touched = set()
-    for row in reader:
-        if not row or not any(x.strip() for x in row):
+    for row in rows[1:]:
+        if not row or not any(str(x).strip() for x in row):
             continue
-        key = row[0].strip()
+        key = str(row[0]).strip()
         if not key:
             continue
         item = q("SELECT * FROM items WHERE waybill_no=?", (key,), one=True)
@@ -2108,6 +2199,8 @@ ROUTES = [
     ("GET", r"^/items/import$", h_items_import), ("POST", r"^/items/import$", h_items_import_post),
     ("GET", r"^/items/costs/import$", h_costs_import), ("POST", r"^/items/costs/import$", h_costs_import_post),
     ("GET", r"^/items/costs/template\.csv$", h_costs_template),
+    ("GET", r"^/items/costs/template\.xlsx$", h_costs_template_xlsx),
+    ("GET", r"^/items/template\.xlsx$", h_template_xlsx),
     ("GET", r"^/items/(\d+)/producer/zero$", h_producer_zero),
     ("GET", r"^/items/(\d+)/producer/copy$", h_producer_copy),
     ("GET", r"^/invoices/(\d+)/print$", h_invoice_print),
@@ -2180,7 +2273,6 @@ class App(BaseHTTPRequestHandler):
                         form[k] = v.decode("utf-8", "replace")
                     else:
                         form[k] = v.decode("utf-8", "replace")
-                form["__file"] = form.get("__file", b"").decode("utf-8", "replace")
             else:
                 form = {k: v[0] for k, v in urllib.parse.parse_qs(
                     body.decode("utf-8", "replace"), keep_blank_values=True).items()}
