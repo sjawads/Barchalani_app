@@ -422,29 +422,129 @@ def h_logout(c):
 
 
 # ---------------- داشبورد ----------------
+def svg_bars(points, width=560, height=210, color="#0d6b7a", money_fmt=True):
+    """نمودار ستونی ساده و راست‌به‌چپ (SVG بدون کتابخانه بیرونی)."""
+    if not points:
+        return '<p class="mut">داده‌ای برای نمایش نیست.</p>'
+    pad_r, pad_l, pad_t, pad_b = 8, 8, 16, 26
+    n = len(points)
+    vals = [v for _, v in points]
+    vmax = max(vals + [0])
+    vmin = min(vals + [0])
+    span = (vmax - vmin) or 1
+    plot_w = width - pad_r - pad_l
+    plot_h = height - pad_t - pad_b
+    bw = max(6.0, plot_w / n * 0.62)
+    zero_y = pad_t + plot_h * (vmax / span)
+    parts = ['<svg viewBox="0 0 %d %d" width="100%%" height="%d" style="overflow:visible">' % (width, height, height)]
+    parts.append('<line x1="%d" y1="%.1f" x2="%d" y2="%.1f" stroke="#cbd5e1"/>'
+                 % (pad_l, zero_y, width - pad_r, zero_y))
+    for i, (label, v) in enumerate(points):
+        # راست‌به‌چپ: اولین ماه در سمت راست
+        x = pad_l + plot_w - (i + 0.5) * plot_w / n - bw / 2
+        h = abs(v) / span * plot_h
+        y = zero_y - h if v >= 0 else zero_y
+        col = color if v >= 0 else "#b91c1c"
+        parts.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="3" fill="%s" opacity="0.9">'
+                     '<title>%s: %s</title></rect>' % (x, y, bw, max(h, 1), col, esc(str(label)),
+                                                       esc(money(v) if money_fmt else str(v))))
+        parts.append('<text x="%.1f" y="%d" font-size="9" fill="#64748b" text-anchor="middle">%s</text>'
+                     % (x + bw / 2, height - 8, esc(str(label)[:9])))
+        if v:
+            parts.append('<text x="%.1f" y="%.1f" font-size="8.5" fill="#334155" text-anchor="middle">%s</text>'
+                         % (x + bw / 2, y - 3 if v >= 0 else y + h + 10, esc(money(v) if money_fmt else str(v))))
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def svg_hbars(points, width=520, row_h=30, color="#0f766e"):
+    """نمودار میله‌ای افقی برای مقایسه اقلام (مثل مشتریان)."""
+    if not points:
+        return '<p class="mut">داده‌ای برای نمایش نیست.</p>'
+    vmax = max([v for _, v in points] + [1])
+    height = row_h * len(points) + 10
+    bar_max = width * 0.62
+    parts = ['<svg viewBox="0 0 %d %d" width="100%%" height="%d">' % (width, height, height)]
+    for i, (label, v) in enumerate(points):
+        y = i * row_h + 6
+        w = max(2.0, v / vmax * bar_max)
+        parts.append('<text x="%d" y="%d" font-size="11" fill="#334155" text-anchor="end">%s</text>'
+                     % (width - 4, y + 15, esc(str(label)[:22])))
+        parts.append('<rect x="%.1f" y="%d" width="%.1f" height="%d" rx="4" fill="%s" opacity="0.9">'
+                     '<title>%s</title></rect>' % (width - 8 - bar_max, y, w, row_h - 12, color, esc(money(v))))
+        parts.append('<text x="%.1f" y="%d" font-size="10" fill="#0f172a" text-anchor="start">%s</text>'
+                     % (width - 8 - bar_max - 6, y + 14, esc(money(v))))
+    parts.append("</svg>")
+    return "".join(parts)
+
+
 def h_dash(c):
     u = c.user
-    fy = J.fiscal_year(J.today_j())
+    if not u:
+        return ("redirect", "/login")
+    ty, tm, _td = J.today_j()
+    fy = J.fiscal_year((ty, tm, _td))
     f0, f1 = J.fy_range(fy)
-    inv = q("SELECT COUNT(*) n, COALESCE(SUM(total_afn_customer),0) a, COALESCE(SUM(total_usd_customer),0) b,"
-            " COALESCE(SUM(total_kg),0) k, COALESCE(SUM(total_phys_kg),0) ph FROM invoices"
-            " WHERE date BETWEEN ? AND ?", (f0, f1), one=True)
-    items = q("SELECT COUNT(*) n FROM items WHERE date BETWEEN ? AND ?", (f0, f1), one=True)
-    owe = q("SELECT COALESCE(SUM(amount_afn),0) a FROM journal WHERE date BETWEEN ? AND ?", (f0, f1), one=True)
+    m0 = "%04d/%02d/01" % (ty, tm)
+    m1 = "%04d/%02d/%02d" % (ty, tm, J.month_len(ty, tm))
+
+    def inv_stats(d0, d1):
+        return q("""SELECT COUNT(*) n, COALESCE(SUM(total_afn_customer),0) a,
+                    COALESCE(SUM(total_usd_customer),0) b, COALESCE(SUM(total_kg),0) k,
+                    COALESCE(SUM(total_phys_kg),0) ph, COALESCE(SUM(total_afn_producer),0) c
+                    FROM invoices WHERE date BETWEEN ? AND ?""", (d0, d1), one=True)
+
+    mm = inv_stats(m0, m1)
+    yy = inv_stats(f0, f1)
+    items_m = q("SELECT COUNT(*) n FROM items WHERE date BETWEEN ? AND ?", (m0, m1), one=True)["n"]
+    items_y = q("SELECT COUNT(*) n FROM items WHERE date BETWEEN ? AND ?", (f0, f1), one=True)["n"]
+    recv = 0.0
+    for a in q("SELECT id FROM accounts WHERE type IN ('customer','sarrafi') AND closed=0"):
+        b = account_full_balance(a["id"])["afn"]
+        if b > 0:
+            recv += b
+    phys_debt = yy["ph"] - q("SELECT COALESCE(SUM(qty_kg),0) k FROM oil_receipts WHERE date BETWEEN ? AND ?",
+                             (f0, f1), one=True)["k"]
+
     kpis = [
-        ("فاکتورهای سال مالی %s" % fy, money(inv["n"])),
-        ("مجموع هزینه مشتری (افغانی)", money(inv["a"])),
-        ("مجموع هزینه مشتری (دالری)", money(inv["b"])),
-        ("تعداد تانکرها", money(items["n"])),
-        ("وزن محصولی (کیلو)", money(inv["k"])),
-        ("بدهی جنسی (کیلو)", money(inv["ph"])),
+        ("فاکتورهای این ماه (%s %d)" % (J.month_name(tm), ty), money(mm["n"])),
+        ("وزن محصولی این ماه (کیلو)", money(mm["k"])),
+        ("درآمد مشتری این ماه (افغانی)", money(mm["a"])),
+        ("مفاد این ماه (افغانی)", money(mm["a"] - mm["c"])),
+        ("فاکتورهای سال مالی %s" % fy, money(yy["n"])),
+        ("تانکرهای سال مالی", money(items_y)),
+        ("مفاد سال مالی (افغانی)", money(yy["a"] - yy["c"])),
+        ("مجموع طلب از مشتریان و صرافی‌ها", money(recv)),
+        ("بدهی جنسی سال مالی (کیلو)", money(phys_debt)),
     ]
     cards = "".join('<div class="kpi"><span class="mut">%s</span><b>%s</b></div>' % (esc(t), esc(v)) for t, v in kpis)
+
+    # نمودار مفاد ماهانه سال مالی
+    monthly = []
+    for m in range(1, 13):
+        d0 = "%04d/%02d/01" % (fy, m)
+        d1 = "%04d/%02d/%02d" % (fy, m, J.month_len(fy, m))
+        r = inv_stats(d0, d1)
+        monthly.append((J.month_name(m), r["a"] - r["c"]))
+    chart1 = svg_bars(monthly)
+
+    # ۵ مشتری بزرگ
+    top = q("""SELECT ct.party_account_id aid, COALESCE(SUM(i.total_afn_customer),0) a
+               FROM invoices i JOIN contracts ct ON ct.id=i.contract_id
+               WHERE i.date BETWEEN ? AND ?
+               GROUP BY ct.party_account_id ORDER BY a DESC LIMIT 5""", (f0, f1))
+    chart2 = svg_hbars([(acc_name(r["aid"]), r["a"]) for r in top])
+
+    lock = get_lock_date()
+    lock_html = ('<div class="ok">دوره مالی تا تاریخ %s قفل است — ثبت و تغییر سند در آن مجاز نیست.</div>'
+                 % esc(lock)) if lock else ""
+
     quick = ('<div class="actions">'
              + ('<a class="btn" href="/invoices/new">فاکتور جدید</a>' if can(u, "invoice") else "")
              + ('<a class="btn" href="/items/new">ثبت تانکر</a>' if can(u, "item") else "")
              + ('<a class="btn" href="/journal/new">ثبت روزنامه</a>' if can(u, "journal") else "")
              + '<a class="btn gray" href="/reports">گزارش‌ها</a></div>')
+
     last = q("SELECT * FROM invoices ORDER BY id DESC LIMIT 8")
     rows = [dict(number=r["number"], date=r["date"],
                  cus=money(r["total_afn_customer"]), cus_usd=money(r["total_usd_customer"]),
@@ -453,9 +553,16 @@ def h_dash(c):
     tbl = rows_to_table(rows, [("link", "شماره فاکتور", "", True), ("date", "تاریخ"),
                                ("kg", "وزن (کیلو)", "num"), ("cus", "هزینه مشتری افغانی", "num"),
                                ("cus_usd", "دالری", "num")])
-    return ("html", layout(u, "داشبورد", '<h1>داشبورد</h1><div class="grid">%s</div>'
-                           '<div class="card" style="margin-top:16px">%s</div>'
-                           '<h2>آخرین فاکتورها</h2>%s' % (cards, quick, tbl), "/", c.query.get("msg")))
+
+    body = ('<h1>داشبورد مدیریتی</h1>' + lock_html
+            + '<div class="grid">' + cards + '</div>'
+            + '<div class="card" style="margin-top:16px">' + quick + '</div>'
+            + '<div class="grid" style="grid-template-columns:1fr 1fr;margin-top:16px">'
+              '<div class="card"><h2>مفاد ماهانه — سال مالی %d (افغانی)</h2>' % fy + chart1 + '</div>'
+              '<div class="card"><h2>۵ مشتری بزرگ — سال مالی %d</h2>' % fy + chart2 + '</div>'
+            + '</div>'
+            + '<h2>آخرین فاکتورها</h2>' + tbl)
+    return ("html", layout(u, "داشبورد", body, "/", c.query.get("msg")))
 
 
 # ---------------- حساب‌ها ----------------
@@ -847,7 +954,9 @@ def h_invoices(c):
         rows, [("num", "شماره", "", True), ("date", "تاریخ"), ("con", "قرارداد"), ("prod", "محصول‌کننده"),
                ("kg", "وزن (کیلو)", "num"), ("afn", "هزینه مشتری افغانی", "num"),
                ("usd", "دالری", "num"), ("phys", "جنسی (کیلو)", "num"), ("tr", "", "", True)])
-        + ('<div class="actions"><a class="btn" href="/invoices/new">فاکتور جدید</a></div>'
+        + ('<div class="actions"><a class="btn" href="/invoices/new">فاکتور جدید</a>'
+           '<a class="btn gray" href="/invoices/import">ورود گروهی از اکسل</a>'
+           '<a class="btn gray" href="/invoices/template.xlsx">قالب اکسل فاکتورها</a></div>'
            if can(u, "invoice") else ""))
     return ("html", layout(u, "فاکتورها", body, "/invoices", c.query.get("msg")))
 
@@ -1454,7 +1563,9 @@ def h_journal(c):
     body = ('<h1>روزنامه</h1>' + rows_to_table(
         rows, [("date", "تاریخ"), ("note", "شرح"), ("dr", "بدهکار"), ("cr", "بستانکار"),
                ("afn", "مبلغ افغانی", "num"), ("usd", "مبلغ دالری", "num"), ("con", "قرارداد"), ("inv", "فاکتور")])
-        + ('<div class="actions"><a class="btn" href="/journal/new">ثبت ردیف جدید</a></div>'
+        + ('<div class="actions"><a class="btn" href="/journal/new">ثبت ردیف جدید</a>'
+           '<a class="btn gray" href="/journal/import">ورود گروهی از اکسل</a>'
+           '<a class="btn gray" href="/journal/template.xlsx">قالب اکسل روزنامه</a></div>'
            if can(u, "journal") else ""))
     return ("html", layout(u, "روزنامه", body, "/journal", c.query.get("msg")))
 
@@ -2040,6 +2151,185 @@ def xlsx_bytes(header, sample, widths=None, title="Sheet1"):
     return buf.getvalue()
 
 
+# ---------------- ورود گروهی فاکتورها و روزنامه ----------------
+INV_IMPORT_COLS = ["تاریخ", "شماره", "قرارداد", "محصول‌کننده", "ترانشیپ", "شرح"]
+JRN_IMPORT_COLS = ["تاریخ", "شرح", "حساب_بدهکار", "حساب_بستانکار", "مبلغ_افغانی", "مبلغ_دالری", "قرارداد", "فاکتور"]
+
+
+def import_form(c, title, desc, cols, action, tpl_xlsx, tpl_csv, sample, back):
+    body = ('<h1>%s</h1><div class="card"><p class="mut">%s</p>'
+            '<p class="mut">ستون‌ها: %s</p>'
+            '<div class="actions"><a class="btn gray" href="%s">دانلود قالب اکسل</a>'
+            '<a class="btn gray" href="%s">قالب CSV</a></div>'
+            '<form method="post" action="%s" enctype="multipart/form-data">'
+            '<div class="f"><label>فایل اکسل (xlsx) یا CSV</label>'
+            '<input type="file" name="file" accept=".xlsx,.xlsm,.csv,.txt" style="width:auto"></div>'
+            '<div class="actions"><button class="btn">بارگذاری</button></div></form>'
+            '<p class="mut" style="margin-top:10px">یا محتوای CSV را اینجا بچسبانید:</p>'
+            '<form method="post" action="%s"><div class="f"><textarea name="csv" rows="8" placeholder="%s">'
+            '</textarea></div><div class="actions"><button class="btn">پردازش متن</button></div></form>'
+            '</div>' % (esc(title), desc, "، ".join(esc(x) for x in cols), tpl_xlsx, tpl_csv,
+                        action, action, esc(sample)))
+    return ("html", layout(c.user, title, body, back, c.query.get("msg")))
+
+
+def h_invoices_import(c):
+    r = need(c.user, "invoice")
+    if r:
+        return r
+    return import_form(c, "ورود گروهی فاکتورها",
+                       "هر سطر یک فاکتور. «قرارداد» و «محصول‌کننده» با نام ثبت‌شده در سیستم نوشته شوند؛ "
+                       "اگر «شماره» خالی باشد سیستم خودکار شماره می‌دهد. تانکرها بعداً از صفحه تانکرها "
+                       "به فاکتور وصل می‌شوند (یا ستون فاکتور را در ورود تانکرها پر کنید).",
+                       INV_IMPORT_COLS, "/invoices/import", "/invoices/template.xlsx",
+                       "/invoices/template.csv", "1405/04/01,SM-1405-04,قرارداد محمدی,کارمند تورغندی,خیر,فاکتور حمل",
+                       "/invoices")
+
+
+def h_invoices_import_post(c):
+    r = need(c.user, "invoice")
+    if r:
+        return r
+    raw = c.form.get("__file", b"") or c.form.get("csv", "")
+    if not (raw.strip() if isinstance(raw, str) else raw.strip()):
+        return msg_ok(c, "/invoices/import", "محتوایی برای پردازش نبود.")
+    try:
+        rows = sheet_rows(raw, "file.xlsx" if raw[:2] == b"PK" else "")
+    except RuntimeError as e:
+        return msg_ok(c, "/invoices/import", str(e))
+    n_ok = n_err = 0
+    errs = []
+    for i, row in enumerate(rows[1:], start=2):
+        row = [(str(x) if x is not None else "").strip() for x in row] + [""] * 6
+        if not any(row):
+            continue
+        try:
+            d = J.fmt(J.parse(row[0]))
+            if not row[2]:
+                raise ValueError("قرارداد خالی")
+            con = q("SELECT id FROM contracts WHERE name=?", (row[2],), one=True)
+            if not con:
+                raise ValueError("قرارداد پیدا نشد: %s" % row[2])
+            prod = q("SELECT id FROM accounts WHERE name=?", (row[3],), one=True) if row[3] else None
+            if period_locked(d):
+                raise ValueError("دوره قفل است")
+            number = row[1] or calc.next_invoice_number(d)
+            ex("""INSERT INTO invoices(number,date,contract_id,producer_account_id,tranship,note,created_by)
+                  VALUES(?,?,?,?,?,?,?)""",
+               (number, d, con["id"], prod["id"] if prod else None,
+                1 if row[4].strip().lower() in ("1", "بله", "yes", "true", "درست") else 0,
+                row[5], c.user["id"]))
+            n_ok += 1
+        except Exception as e:
+            n_err += 1
+            errs.append("سطر %d: %s" % (i, e))
+    txt = "%d فاکتور وارد شد، %d سطر خطا داشت." % (n_ok, n_err)
+    if errs:
+        txt += " (" + "؛ ".join(errs[:3]) + (")" if len(errs) <= 3 else " …)")
+    return msg_ok(c, "/invoices", txt)
+
+
+def h_invoices_template(c, ext="xlsx"):
+    r = need(c.user, "invoice")
+    if r:
+        return r
+    sample = ["1405/04/01", "", "قرارداد محمدی", "کارمند تورغندی", "خیر", "فاکتور حمل"]
+    if ext == "csv":
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(INV_IMPORT_COLS)
+        w.writerow(sample)
+        return ("raw", ("text/csv; charset=utf-8", ("\ufeff" + buf.getvalue()).encode("utf-8"),
+                        "attachment; filename=invoices-template.csv"))
+    data = xlsx_bytes(list(INV_IMPORT_COLS), sample, widths=[13, 16, 22, 20, 10, 26], title="فاکتورها")
+    return ("raw", ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data,
+                    "attachment; filename=invoices-template.xlsx"))
+
+
+def h_journal_import(c):
+    r = need(c.user, "journal")
+    if r:
+        return r
+    return import_form(c, "ورود گروهی روزنامه",
+                       "هر سطر یک سند. نام حساب‌ها باید دقیقاً همان نام ثبت‌شده در سیستم باشد. "
+                       "«قرارداد» و «فاکتور» اختیاری‌اند (برای گزارش مالی قرارداد).",
+                       JRN_IMPORT_COLS, "/journal/import", "/journal/template.xlsx",
+                       "/journal/template.csv", "1405/04/01,دریافتی از مشتری,صرافی محمدی,شرکت محمدی,150000,,",
+                       "/journal")
+
+
+def h_journal_import_post(c):
+    r = need(c.user, "journal")
+    if r:
+        return r
+    raw = c.form.get("__file", b"") or c.form.get("csv", "")
+    if not (raw.strip() if isinstance(raw, str) else raw.strip()):
+        return msg_ok(c, "/journal/import", "محتوایی برای پردازش نبود.")
+    try:
+        rows = sheet_rows(raw, "file.xlsx" if raw[:2] == b"PK" else "")
+    except RuntimeError as e:
+        return msg_ok(c, "/journal/import", str(e))
+    n_ok = n_err = 0
+    errs = []
+    for i, row in enumerate(rows[1:], start=2):
+        row = [(str(x) if x is not None else "").strip() for x in row] + [""] * 8
+        if not any(row):
+            continue
+        try:
+            d = J.fmt(J.parse(row[0]))
+            if period_locked(d):
+                raise ValueError("دوره قفل است")
+            dr = q("SELECT id FROM accounts WHERE name=?", (row[2],), one=True)
+            cr = q("SELECT id FROM accounts WHERE name=?", (row[3],), one=True)
+            if not dr or not cr:
+                raise ValueError("حساب پیدا نشد (%s / %s)" % (row[2], row[3]))
+            if dr["id"] == cr["id"]:
+                raise ValueError("حساب بدهکار و بستانکار یکی است")
+            con = q("SELECT id FROM contracts WHERE name=?", (row[6],), one=True) if row[6] else None
+            inv = q("SELECT id FROM invoices WHERE number=?", (row[7],), one=True) if row[7] else None
+            ex("""INSERT INTO journal(date,note,debit_account_id,credit_account_id,amount_afn,amount_usd,
+                  contract_id,invoice_id,created_by) VALUES(?,?,?,?,?,?,?,?,?)""",
+               (d, row[1], dr["id"], cr["id"], c_num(row[4]), c_num(row[5]),
+                con["id"] if con else None, inv["id"] if inv else None, c.user["id"]))
+            n_ok += 1
+        except Exception as e:
+            n_err += 1
+            errs.append("سطر %d: %s" % (i, e))
+    txt = "%d سند روزنامه وارد شد، %d سطر خطا داشت." % (n_ok, n_err)
+    if errs:
+        txt += " (" + "؛ ".join(errs[:3]) + (")" if len(errs) <= 3 else " …)")
+    return msg_ok(c, "/journal", txt)
+
+
+def h_journal_template(c, ext="xlsx"):
+    r = need(c.user, "journal")
+    if r:
+        return r
+    sample = ["1405/04/01", "دریافتی از مشتری", "صرافی محمدی", "شرکت محمدی", "150000", "", "", ""]
+    if ext == "csv":
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(JRN_IMPORT_COLS)
+        w.writerow(sample)
+        return ("raw", ("text/csv; charset=utf-8", ("\ufeff" + buf.getvalue()).encode("utf-8"),
+                        "attachment; filename=journal-template.csv"))
+    data = xlsx_bytes(list(JRN_IMPORT_COLS), sample,
+                      widths=[13, 26, 20, 20, 14, 12, 20, 16], title="روزنامه")
+    return ("raw", ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data,
+                    "attachment; filename=journal-template.xlsx"))
+
+
+def c_num(v):
+    """عدد از خانه اکسل/CSV (با کاما و ارقام فارسی)."""
+    t = str(v or "").replace(",", "").replace("٬", "").replace("٫", ".").strip()
+    if not t:
+        return 0.0
+    fa = "۰۱۲۳۴۵۶۷۸۹"
+    for i, ch in enumerate(fa):
+        t = t.replace(ch, str(i))
+    return float(t)
+
+
 def h_items_import(c):
     r = need(c.user, "item")
     if r:
@@ -2568,6 +2858,12 @@ ROUTES = [
     ("GET", r"^/contracts/edit/(\d+)$", h_contract_edit), ("POST", r"^/contracts/save$", h_contract_save),
     ("POST", r"^/contracts/close$", h_contract_close),
     ("GET", r"^/invoices$", h_invoices), ("GET", r"^/invoices/new$", h_invoice_new),
+    ("GET", r"^/invoices/import$", h_invoices_import), ("POST", r"^/invoices/import$", h_invoices_import_post),
+    ("GET", r"^/invoices/template\.xlsx$", lambda c: h_invoices_template(c, "xlsx")),
+    ("GET", r"^/invoices/template\.csv$", lambda c: h_invoices_template(c, "csv")),
+    ("GET", r"^/journal/import$", h_journal_import), ("POST", r"^/journal/import$", h_journal_import_post),
+    ("GET", r"^/journal/template\.xlsx$", lambda c: h_journal_template(c, "xlsx")),
+    ("GET", r"^/journal/template\.csv$", lambda c: h_journal_template(c, "csv")),
     ("GET", r"^/invoices/edit/(\d+)$", h_invoice_edit), ("POST", r"^/invoices/save$", h_invoice_save),
     ("POST", r"^/invoices/expense/save$", h_invoice_expense_save),
     ("POST", r"^/invoices/expense/delete$", h_invoice_expense_delete),
