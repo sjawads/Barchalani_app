@@ -71,39 +71,54 @@ def money(v):
     return "{:,.0f}".format(v) if abs(v) >= 1 else ("{:,.3f}".format(v).rstrip("0").rstrip("."))
 
 
-CSS = """
+FONT_CSS = """
+@font-face{font-family:Vazirmatn;src:url('/static/fonts/Vazirmatn-Regular.woff2') format('woff2');
+  font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:Vazirmatn;src:url('/static/fonts/Vazirmatn-Medium.woff2') format('woff2');
+  font-weight:500;font-style:normal;font-display:swap}
+@font-face{font-family:Vazirmatn;src:url('/static/fonts/Vazirmatn-Bold.woff2') format('woff2');
+  font-weight:700;font-style:normal;font-display:swap}
+"""
+
+CSS = FONT_CSS + """
 :root{--bg:#0f172a;--card:#ffffff;--line:#e2e8f0;--ink:#1e293b;--mut:#64748b;--acc:#0d6b7a;--acc2:#0f766e;--warn:#b45309;--bad:#b91c1c}
 *{box-sizing:border-box}
-body{margin:0;font-family:Vazirmatn,Tahoma,"Segoe UI",sans-serif;background:#f1f5f9;color:var(--ink);direction:rtl}
+body{margin:0;font-family:Vazirmatn,Tahoma,"Segoe UI",sans-serif;background:#f1f5f9;color:var(--ink);direction:rtl;font-size:13.6px;line-height:1.85;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;font-feature-settings:"ss01" on}
 a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
-header{background:linear-gradient(90deg,#0d6b7a,#0f766e);color:#fff;padding:10px 18px;display:flex;gap:18px;align-items:center;flex-wrap:wrap}
-header .brand{font-weight:700;font-size:16px}
-header nav{display:flex;gap:12px;flex-wrap:wrap;font-size:14px}
+header{background:linear-gradient(90deg,#0d6b7a,#0f766e);color:#fff;padding:10px 18px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;position:sticky;top:0;z-index:40;box-shadow:0 2px 10px #0f172a22}
+header .brand{font-weight:700;font-size:16.5px;letter-spacing:-.2px;white-space:nowrap}
+header nav{display:flex;gap:2px;flex-wrap:wrap;font-size:13.4px}
+header nav a{padding:5px 9px;border-radius:8px;transition:background .15s}
+header nav a:hover{background:#ffffff22;text-decoration:none}
 header nav a{color:#e6fffb}
 header .who{margin-inline-start:auto;font-size:13px;opacity:.95}
-main{padding:18px;max-width:1400px;margin:0 auto}
-h1{font-size:20px;margin:0 0 14px}h2{font-size:16px;margin:18px 0 8px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:16px;box-shadow:0 1px 2px #0f172a10}
+main{padding:20px 18px 40px;max-width:1440px;margin:0 auto}
+h1{font-size:21px;font-weight:700;margin:0 0 16px;letter-spacing:-.3px;padding-inline-start:11px;border-inline-start:4px solid var(--acc);line-height:1.5}
+h2{font-size:15.5px;font-weight:700;margin:18px 0 10px;color:#0f172a}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px;box-shadow:0 1px 3px #0f172a0d,0 8px 24px -18px #0f172a33}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
-.kpi{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px}
-.kpi b{display:block;font-size:19px;color:var(--acc);margin-top:4px}
-table{width:100%;border-collapse:collapse;font-size:13px;background:#fff}
-th,td{padding:7px 9px;border-bottom:1px solid var(--line);text-align:right;vertical-align:middle}
-th{background:#f8fafc;font-weight:600;color:#334155;position:sticky;top:0}
-tbody tr:hover{background:#f8fbfc}
+.kpi{background:linear-gradient(180deg,#ffffff,#fbfdfe);border:1px solid var(--line);border-radius:12px;padding:13px 14px;box-shadow:0 1px 2px #0f172a0a;transition:transform .12s,box-shadow .12s}
+.kpi:hover{transform:translateY(-1px);box-shadow:0 6px 18px -12px #0f172a55}
+.kpi b{display:block;font-size:20px;font-weight:700;color:var(--acc);margin-top:3px;font-variant-numeric:tabular-nums;letter-spacing:-.2px}
+table{width:100%;border-collapse:collapse;font-size:12.9px;background:#fff}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:right;vertical-align:middle;line-height:1.7}
+th{background:#f4f8fa;font-weight:700;color:#33545e;position:sticky;top:0;font-size:12.2px;letter-spacing:.1px;border-bottom:1px solid #d8e3e8}
+tbody tr:hover{background:#f6fbfc}
 tfoot td{font-weight:700;background:#f1f5f9}
-.num{font-family:ui-monospace,Consolas,monospace;direction:ltr;text-align:left;white-space:nowrap}
-.btn{display:inline-block;background:var(--acc);color:#fff;border:0;border-radius:8px;padding:8px 14px;font-size:13px;cursor:pointer;font-family:inherit}
+.num{font-variant-numeric:tabular-nums;direction:ltr;text-align:left;white-space:nowrap;letter-spacing:.1px}
+.btn{display:inline-block;background:var(--acc);color:#fff;border:0;border-radius:9px;padding:8px 15px;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit;transition:background .15s,box-shadow .15s;box-shadow:0 1px 2px #0f172a1a}
+.btn:active{transform:translateY(1px)}
 .btn:hover{background:var(--acc2);text-decoration:none;color:#fff}
 .btn.gray{background:#64748b}.btn.red{background:var(--bad)}.btn.sm{padding:4px 9px;font-size:12px}
-input,select,textarea{font-family:inherit;font-size:13px;padding:7px 9px;border:1px solid #cbd5e1;border-radius:7px;width:100%;background:#fff}
-label{display:block;font-size:12px;color:var(--mut);margin-bottom:4px}
+input,select,textarea{font-family:inherit;font-size:13.2px;padding:8px 10px;border:1px solid #cbd5e1;border-radius:9px;width:100%;background:#fff;transition:border-color .15s,box-shadow .15s}
+input:focus,select:focus,textarea:focus{outline:0;border-color:var(--acc);box-shadow:0 0 0 3px #0d6b7a1f}
+label{display:block;font-size:12.2px;font-weight:500;color:#475569;margin-bottom:5px}
 .f{margin-bottom:10px}
 .form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0 14px}
 .actions{margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;background:#e0f2fe;color:#075985}
+.pill{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:500;background:#e0f2fe;color:#075985}
 .pill.g{background:#dcfce7;color:#166534}.pill.r{background:#fee2e2;color:#991b1b}.pill.y{background:#fef3c7;color:#92400e}
-.mut{color:var(--mut);font-size:12px}
+.mut{color:var(--mut);font-size:12.2px;line-height:1.8}
 .err{background:#fee2e2;color:#991b1b;padding:8px 12px;border-radius:8px;margin-bottom:10px;font-size:13px}
 .ok{background:#dcfce7;color:#166534;padding:8px 12px;border-radius:8px;margin-bottom:10px;font-size:13px}
 .warn{background:#fef3c7;color:#92400e;padding:8px 12px;border-radius:8px;margin-bottom:10px;font-size:13px}
@@ -111,7 +126,7 @@ label{display:block;font-size:12px;color:var(--mut);margin-bottom:4px}
 .tabs{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
 .tabs a{padding:6px 12px;border-radius:8px;background:#e2e8f0;font-size:13px}
 .tabs a.on{background:var(--acc);color:#fff}
-.scroll{overflow:auto;max-height:70vh;border:1px solid var(--line);border-radius:10px}
+.scroll{overflow:auto;max-height:70vh;border:1px solid var(--line);border-radius:12px;background:#fff}
 @media print{header,.tabs,.actions{display:none}}
 """
 
@@ -132,7 +147,7 @@ NAV = [
 ]
 
 
-PRINT_REPORT_CSS = """
+PRINT_REPORT_CSS = FONT_CSS + """
 @page{size:A4 landscape;margin:12mm}
 body.printing{background:#fff}
 body.printing header,body.printing nav{display:none}
@@ -232,6 +247,25 @@ def xlsx_from_html(html, title="گزارش"):
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+STATIC_TYPES = {".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf",
+                ".css": "text/css; charset=utf-8", ".js": "application/javascript; charset=utf-8",
+                ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                ".svg": "image/svg+xml", ".txt": "text/plain; charset=utf-8",
+                ".ico": "image/x-icon"}
+
+
+def static_file(rel):
+    """خواندن امن فایل استاتیک؛ (ctype, bytes) یا None."""
+    rel = urllib.parse.unquote(rel or "").lstrip("/")
+    full = os.path.abspath(os.path.join(STATIC_DIR, rel))
+    if not full.startswith(STATIC_DIR + os.sep) or not os.path.isfile(full):
+        return None
+    ctype = STATIC_TYPES.get(os.path.splitext(full)[1].lower(), "application/octet-stream")
+    with open(full, "rb") as f:
+        return ctype, f.read()
 
 
 def layout(user, title, body, active=None, msg=None, err=None, p=False):
@@ -1442,7 +1476,7 @@ def h_contracts(c):
                          act='<a class="btn sm gray" href="/contracts/edit/%d">ویرایش</a>' % r["id"]))
     body = ('<h1>قراردادها</h1><div class="tabs"><a href="/accounts">حساب‌ها</a>'
             '<a class="on" href="/contracts">قراردادها</a></div>'
-            + rows_to_table(rows, [("name", "نام قرارداد"), ("party", "طرف قرارداد"), ("ct", "نوع محاسبه"),
+            + rows_to_table(rows, [("name", "نام قرارداد", "", True), ("party", "طرف قرارداد"), ("ct", "نوع محاسبه"),
                                    ("afn", "مانده افغانی", "num"), ("usd", "مانده دالری", "num"),
                                    ("st", "وضعیت", "", True), ("act", "", "", True)])
             + ('<div class="actions"><a class="btn" href="/contracts/new">قرارداد جدید</a></div>'
@@ -2037,7 +2071,7 @@ def h_rep_compare(c):
               '</div></form></div>'
             % (esc(r1[0]), esc(r1[1]), esc(r2[0]), esc(r2[1]))
             + rows_to_table(rows, [("name", "شاخص"), ("p1", "دوره ۱ (پایه)", "num"),
-                                   ("p2", "دوره ۲", "num"), ("diff", "تفاوت (۱ − ۲)", "num"),
+                                   ("p2", "دوره ۲", "num"), ("diff", "تفاوت (۱ − ۲)", "num", True),
                                    ("pct", "درصد تغییر", "num")])
             + '<p class="mut">درصد تغییر نسبت به دوره ۱ (پایه) حساب می‌شود. رنگ سبز = افزایش، قرمز = کاهش.</p>')
     return ("html", layout(u, "مقایسه دو دوره", body, "/reports", p=bool(c.query.get("print"))))
@@ -2718,7 +2752,7 @@ def h_costs_import_post(c):
 
 
 # ---------------- فاکتور چاپی / PDF ----------------
-PRINT_CSS = """
+PRINT_CSS = FONT_CSS + """
 @page{size:A4;margin:12mm}
 *{box-sizing:border-box}
 body{font-family:Vazirmatn,Tahoma,sans-serif;direction:rtl;color:#111827;margin:0;background:#e5e7eb}
@@ -2954,6 +2988,13 @@ class App(BaseHTTPRequestHandler):
                 form = {k: v[0] for k, v in urllib.parse.parse_qs(
                     body.decode("utf-8", "replace"), keep_blank_values=True).items()}
         user = self.session_user()
+        if method == "GET" and path.startswith("/static/"):
+            got = static_file(path[len("/static/"):])
+            if got:
+                self.send(("static", got))
+                return
+            self.send(("html404", layout(None, "یافت نشد", '<div class="err">فایل پیدا نشد.</div>')))
+            return
         for m, rx, fn in ROUTES:
             if m != method:
                 continue
@@ -2981,8 +3022,9 @@ class App(BaseHTTPRequestHandler):
                                       '<p class="mut"><a href="/">بازگشت به داشبورد</a></p>' % esc(exc)))
             self.send(res)
             return
-        self.send(("html", layout(user, "یافت نشد",
-                                  '<div class="err">صفحه پیدا نشد.</div><p><a href="/">داشبورد</a></p>')))
+        self.send(("html404", layout(user, "یافت نشد",
+                                     '<div class="err">صفحه پیدا نشد.</div>'
+                                     '<p><a href="/">بازگشت به داشبورد</a></p>')))
 
     def send(self, res):
         kind = res[0]
@@ -2995,6 +3037,15 @@ class App(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if kind == "static":
+            ctype, data = res[1]
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "public, max-age=604800")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if kind == "raw":
             ctype, data, extra = res[1]
             self.send_response(200)
@@ -3006,7 +3057,7 @@ class App(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         html = res[1].encode("utf-8")
-        self.send_response(200)
+        self.send_response(404 if kind == "html404" else 200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(html)))
         for k, v in headers:
