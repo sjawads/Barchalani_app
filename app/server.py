@@ -2778,45 +2778,65 @@ def h_costs_import_post(c):
 
 # ---------------- فاکتور چاپی / PDF ----------------
 PRINT_CSS = FONT_CSS + """
-@page{size:A4;margin:10mm}
+@page{size:A4;margin:12mm 10mm 16mm}
 *{box-sizing:border-box}
 body{font-family:Vazirmatn,Tahoma,sans-serif;direction:rtl;color:#111827;margin:0;background:#e5e7eb;font-size:11px}
-.tools{position:sticky;top:0;background:#0d6b7a;padding:9px;text-align:center}
+.tools{position:sticky;top:0;background:#0d6b7a;padding:9px;text-align:center;z-index:9}
 .tools button{background:#fff;color:#0d6b7a;border:0;border-radius:8px;padding:7px 22px;font-size:13px;
   font-family:inherit;cursor:pointer;font-weight:700}
-.sheet{background:#fff;width:210mm;min-height:297mm;margin:14px auto;padding:9mm;box-shadow:0 2px 14px #0002}
+.tools .hint{color:#c7ece7;font-size:11px;margin-inline-start:10px}
+.sheet{background:#fff;width:210mm;margin:14px auto;padding:12mm 10mm 16mm;box-shadow:0 2px 14px #0002}
+.sheet.paged{background:transparent;box-shadow:none;padding:0;width:auto}
+/* صفحه‌های چاپی ساخته‌شده توسط جاوااسکریپت */
+.page{background:#fff;width:210mm;height:297mm;padding:12mm 10mm 20mm;position:relative;overflow:hidden;
+  margin:0 auto 12px;box-shadow:0 2px 14px #0002}
+.pcont{font-size:8.6px;color:#0d6b7a;border-bottom:1px solid #0d6b7a44;padding-bottom:3px;
+  margin-bottom:5px;display:flex;justify-content:space-between}
+.pf{position:absolute;left:10mm;right:10mm;bottom:6mm;border-top:1px solid #cbd5e1;padding-top:3px;
+  font-size:8.4px;color:#6b7280;display:flex;justify-content:space-between;gap:10px}
 /* سربرگ */
-.head{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #0d6b7a;
-  padding-bottom:9px;margin-bottom:11px;gap:14px}
-.head .co{display:flex;gap:10px;align-items:center}
-.head img{max-height:58px;max-width:130px;object-fit:contain}
-.head h1{margin:0;font-size:17px;color:#0d6b7a}
-.head .c{font-size:10px;color:#4b5563;line-height:1.7;margin-top:3px}
-.head .ttl{text-align:left}
-.head .ttl h2{margin:0 0 5px;font-size:15px;color:#111827}
-.head .ttl div{font-size:11px;color:#374151}
-.boxes{display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:7px;margin-bottom:10px}
-.box{border:1px solid #d1d5db;border-radius:7px;padding:6px 8px;font-size:10.5px;line-height:1.7}
-.box b{display:block;font-size:9.5px;color:#0d6b7a;margin-bottom:2px;border-bottom:1px dashed #d1d5db;padding-bottom:2px}
-.sm2{color:#6b7280;font-size:9.5px}
+.head{display:flex;flex-wrap:nowrap;justify-content:space-between;align-items:center;gap:10px;
+  border-bottom:3px solid #0d6b7a;padding-bottom:8px;margin-bottom:9px;overflow:hidden}
+.head .co{display:flex;align-items:center;gap:9px;min-width:0;flex:1 1 0;overflow:hidden}
+.head .lg{border:1px solid #cbd5e1;border-radius:9px;padding:4px 6px;background:#f8fafc;flex:0 0 auto}
+.head .lg img{display:block;max-height:14mm;max-width:27mm;object-fit:contain}
+.head .lg .mono{width:28mm;height:14mm;display:flex;align-items:center;justify-content:center;
+  font-weight:700;color:#0d6b7a;font-size:17px}
+.head h1{margin:0;font-size:15px;color:#0d6b7a;line-height:1.35;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.head .c{font-size:9.2px;color:#4b5563;line-height:1.65;margin-top:2px}
+.head .ttl{text-align:left;flex:0 1 auto;max-width:56mm;min-width:0}
+.head .ttl .band{background:#0d6b7a;color:#fff;font-size:12.5px;font-weight:700;padding:4px 13px;
+  border-radius:7px;display:inline-block}
+.head .ttl table{margin-top:4px;border-collapse:collapse;margin-inline-start:auto}
+.head .ttl td{font-size:9.8px;padding:.5px 0;color:#374151;white-space:nowrap}
+.head .ttl td.k{color:#6b7280;padding-inline-end:7px}
+.head .ttl td.v{font-weight:700}
+.head .ttl .tflag td{color:#b45309;font-size:9px;font-weight:700}
+.boxes{display:grid;grid-template-columns:1.25fr 1fr 1.05fr;gap:6px;margin-bottom:8px}
+.box{border:1px solid #d1d5db;border-radius:7px;padding:5px 8px;font-size:10px;line-height:1.65}
+.box b{display:block;font-size:9.2px;color:#0d6b7a;margin-bottom:2px;
+  border-bottom:1px dashed #d1d5db;padding-bottom:2px;font-weight:700}
+.sm2{color:#6b7280;font-size:9.2px}
 /* جدول اصلی فاکتور */
-.inv table{width:100%;border-collapse:collapse;table-layout:auto}
-.inv th,.inv td{border:1px solid #d5dde3;padding:2px 3px;font-size:8.2px;text-align:right;vertical-align:middle}
-.inv thead th{background:#f0fdfa;color:#0f766e;font-weight:700;text-align:center;font-size:8px}
-.inv th.rot{writing-mode:vertical-rl;transform:rotate(180deg);height:29mm;white-space:nowrap;
-  font-size:7.6px;padding:2px 1px;vertical-align:bottom;letter-spacing:-.1px}
+.inv{overflow:hidden}
+.inv table{width:100%;border-collapse:collapse;table-layout:auto;font-size:8.2px}
+.inv th,.inv td{border:1px solid #d5dde3;padding:1.6px 2.4px;font-size:1em;text-align:right;vertical-align:middle}
+.inv thead th{background:#f0fdfa;color:#0f766e;font-weight:700;text-align:center;font-size:.97em}
+.inv th.rot{writing-mode:vertical-rl;transform:rotate(180deg);height:27mm;white-space:nowrap;
+  font-size:.93em;padding:2px 1px;vertical-align:bottom;letter-spacing:-.1px}
 .inv th.grp.afn{background:#e3f6f3;color:#0f766e}
 .inv th.grp.usd{background:#eef2ff;color:#3730a3}
 .inv th.grp.kg{background:#fdf6e3;color:#92400e}
-.inv th.grp.totc{background:#dff2f0;color:#0d6b7a;font-size:7.6px;line-height:1.3}
-.inv td.n{font-variant-numeric:tabular-nums;direction:ltr;text-align:right;white-space:nowrap;font-size:7.9px}
-.inv td.ix{text-align:center;color:#6b7280;font-size:7.6px}
-.inv td.d{white-space:nowrap;font-size:7.9px}
+.inv th.grp.totc{background:#dff2f0;color:#0d6b7a;font-size:.93em;line-height:1.3}
+.inv td.n{font-variant-numeric:tabular-nums;direction:ltr;text-align:right;white-space:nowrap;font-size:.96em}
+.inv td.ix{text-align:center;color:#6b7280;font-size:.93em}
+.inv td.d{white-space:nowrap;font-size:.96em}
 .inv td.rt{background:#f7fdfc}
-.inv tfoot td{background:#eef8f7;font-weight:700;font-size:8px}
+.inv tfoot td{background:#eef8f7;font-weight:700;font-size:.97em}
 .inv tbody tr:nth-child(even){background:#fbfdfd}
 /* جدول‌های کمکی */
-h3.sec{font-size:10.5px;color:#0d6b7a;margin:11px 0 4px;padding-bottom:2px;
+h3.sec{font-size:10.5px;color:#0d6b7a;margin:10px 0 4px;padding-bottom:2px;
   border-bottom:1.5px solid #0d6b7a55;font-weight:700}
 .det table{width:100%;border-collapse:collapse}
 .det th,.det td{border:1px solid #dbe3e8;padding:2.5px 4px;font-size:8.3px;text-align:right}
@@ -2826,21 +2846,144 @@ h3.sec{font-size:10.5px;color:#0d6b7a;margin:11px 0 4px;padding-bottom:2px;
 .det tfoot td{background:#f0fdfa;font-weight:700}
 .det tbody tr:nth-child(even){background:#fafcfd}
 /* جمع نهایی */
-.sumgrid{display:flex;gap:7px;margin-top:6px}
+.sumgrid{display:flex;gap:7px;margin-top:6px;page-break-inside:avoid}
 .sbox{flex:1;border:1px solid #0d6b7a66;border-radius:8px;padding:7px 9px;background:#f7fdfc}
 .sbox span{display:block;font-size:9px;color:#4b5563}
 .sbox b{display:block;font-size:14px;color:#0d6b7a;font-variant-numeric:tabular-nums;margin-top:2px}
 .brk{font-size:8.4px;color:#6b7280;margin-top:3px}
-/* امضا و فوتر */
-.sign{margin-top:22px;display:flex;justify-content:space-between;font-size:10px;color:#374151}
-.sign div{width:32%;border-top:1px dashed #9ca3af;padding-top:7px;text-align:center}
-.foot{border-top:2px solid #0d6b7a;margin-top:16px;padding-top:7px;font-size:9.5px;color:#4b5563;
+/* امضا */
+.sign{margin-top:13px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;page-break-inside:avoid}
+.sign .s{border:1px solid #cbd5e1;border-radius:8px;padding:5px 8px;min-height:21mm;
+  display:flex;flex-direction:column;justify-content:space-between;font-size:9.4px;color:#374151}
+.sign .s b{color:#0d6b7a;font-size:9.2px;font-weight:700}
+.sign .s .nm{font-size:9.8px;color:#111827;margin-top:2px}
+.sign .s .ln{border-top:1px dashed #9ca3af;margin-top:7mm;padding-top:3px;color:#9ca3af;
+  font-size:8.2px;text-align:center}
+.sign .note{grid-column:1/-1;font-size:8.2px;color:#6b7280;text-align:center}
+/* فوتر انتهای فاکتور */
+.foot{border-top:2px solid #0d6b7a;margin-top:10px;padding-top:6px;font-size:9.2px;color:#4b5563;
   display:flex;justify-content:space-between;gap:10px}
 .foot .f2{text-align:left}
-@media print{.tools{display:none}body{background:#fff}
-  .sheet{margin:0;box-shadow:none;width:auto;min-height:auto;padding:0}
+@media print{.tools{display:none}
+  body{background:#fff}
+  .sheet{margin:0;box-shadow:none;padding:0;width:auto;background:transparent}
+  .page{margin:0;box-shadow:none;page-break-after:always}
+  .page:last-child{page-break-after:auto}
   .inv table,.det table{page-break-inside:auto}
-  tr{page-break-inside:avoid}}
+  thead{display:table-header-group}
+  tr,td,th{page-break-inside:avoid}}
+"""
+
+
+PRINT_JS = """
+(function(){
+  var MM = 3.7795275591;
+  var sheet = document.querySelector('.sheet');
+  if (!sheet) return;
+  var content = sheet.querySelector('.content');
+  if (!content) return;
+  var CO = sheet.getAttribute('data-co') || '';
+  var NUM = sheet.getAttribute('data-num') || '';
+  var DT = sheet.getAttribute('data-date') || '';
+  var LIMIT = (297 - 12 - 20) * MM - 4 * MM;
+
+  function css(txt){ var s = document.createElement('style'); s.textContent = txt; document.head.appendChild(s); }
+
+  /* جدول‌های عریض: فونت را پله‌پله کم می‌کنیم تا در عرض صفحه جا شوند (بدون zoom) */
+  function fitTables(){
+    Array.prototype.forEach.call(content.querySelectorAll('table'), function (t) {
+      var host = t.parentNode;
+      var avail = content.clientWidth || 718;
+      var fs = parseFloat(window.getComputedStyle(t).fontSize) || 8.2;
+      t.style.fontSize = fs + 'px';
+      var guard = 0;
+      while (t.scrollWidth > avail + 1 && fs > 5 && guard < 60) {
+        fs -= 0.15;
+        t.style.fontSize = (Math.round(fs * 100) / 100) + 'px';
+        guard++;
+      }
+      if (host) host.setAttribute('data-fit', t.style.fontSize);
+    });
+  }
+  fitTables();
+
+  var pages = [], cur = null;
+  function mkPage(cont){
+    var el = document.createElement('div'); el.className = 'page';
+    var body = document.createElement('div'); body.className = 'pbody';
+    if (cont) {
+      var d = document.createElement('div'); d.className = 'pcont';
+      d.innerHTML = '<span>ادامه فاکتور شماره ' + NUM + '</span><span>تاریخ ' + DT + '</span>';
+      body.appendChild(d);
+    }
+    el.appendChild(body);
+    var f = document.createElement('div'); f.className = 'pf';
+    el.appendChild(f);
+    sheet.appendChild(el);
+    cur = { el: el, body: body, foot: f };
+    pages.push(cur);
+    return cur;
+  }
+  mkPage(false);
+  function over(){ return cur.body.scrollHeight > LIMIT; }
+
+  function placeBlock(node){
+    cur.body.appendChild(node);
+    if (over() && cur.body.children.length > 1) {
+      cur.body.removeChild(node);
+      mkPage(true);
+      cur.body.appendChild(node);
+    }
+  }
+
+  function placeTable(node){
+    cur.body.appendChild(node);
+    if (!over()) return;
+    cur.body.removeChild(node);
+    var tbl = node.querySelector('table');
+    var tb = tbl && tbl.tBodies[0];
+    if (!tb || tb.rows.length < 2) { placeBlock(node); return; }
+    var thead = tbl.tHead ? tbl.tHead.cloneNode(true) : null;
+    var tfoot = tbl.tFoot ? tbl.tFoot.cloneNode(true) : null;
+    var colg = tbl.querySelector('colgroup');
+    var rows = Array.prototype.slice.call(tb.rows);
+    var cls = node.className;
+    var i = 0;
+    while (i < rows.length) {
+      var wrap = document.createElement('div'); wrap.className = cls;
+      var t = document.createElement('table');
+      if (colg) t.appendChild(colg.cloneNode(true));
+      if (thead) t.appendChild(thead.cloneNode(true));
+      var newBody = document.createElement('tbody'); t.appendChild(newBody);
+      wrap.appendChild(t);
+      cur.body.appendChild(wrap);
+      var placed = 0;
+      while (i < rows.length) {
+        newBody.appendChild(rows[i]);
+        placed++;
+        if (over() && placed > 1) { newBody.removeChild(rows[i]); placed--; break; }
+        i++;
+      }
+      if (i >= rows.length && tfoot) t.appendChild(tfoot.cloneNode(true));
+      else if (i < rows.length) mkPage(true);
+    }
+  }
+
+  Array.prototype.slice.call(content.children).forEach(function (n) {
+    var hasTable = n.querySelector && n.querySelector('table');
+    if (hasTable && (n.classList.contains('inv') || n.classList.contains('det'))) placeTable(n);
+    else placeBlock(n);
+  });
+
+  var total = pages.length;
+  pages.forEach(function (p, idx) {
+    p.foot.innerHTML = '<span>' + CO + ' — فاکتور شماره ' + NUM + '</span>' +
+                       '<span>صفحه ' + (idx + 1) + ' از ' + total + '</span>';
+  });
+  if (content.parentNode) content.parentNode.removeChild(content);
+  sheet.classList.add('paged');
+  css('@page{size:A4;margin:0}');
+})();
 """
 
 
@@ -3011,41 +3154,65 @@ def h_invoice_print(c, iid):
             % (money(inv["total_afn_customer"]), small, money(inv["total_usd_customer"]),
                money(inv["total_phys_kg"]), ''))
 
-    logo = ('<img src="%s" alt="logo">' % st.get("logo")) if st.get("logo") else ""
+    if st.get("logo"):
+        logo = '<div class="lg"><img src="%s" alt="logo"></div>' % st.get("logo")
+    else:
+        logo = '<div class="lg"><div class="mono">%s</div></div>' % esc((st.get("company_name") or "بارچالانی")[:2])
+
+    tr_flag = ('<tr class="tflag"><td class="k">وضعیت</td><td class="v">ترانشیپ دارد</td></tr>'
+               if inv["tranship"] else "")
     html = """<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
 <title>%(num)s</title><style>%(css)s</style></head><body>
-<div class="tools"><button onclick="window.print()">چاپ / ذخیره PDF</button></div>
-<div class="sheet">
-  <div class="head">
-    <div class="co">%(logo)s<div><h1>%(co)s</h1>
-      <div class="c">%(addr)s<br>تل: %(phone)s &nbsp;|&nbsp; ایمیل: %(email)s</div></div></div>
-    <div class="ttl"><h2>%(title)s</h2>
-      <div>شماره: <b>%(num)s</b></div><div>تاریخ: <b>%(date)s</b></div>
-      %(tr)s</div>
+<div class="tools"><button type="button" onclick="window.print()">چاپ / ذخیره PDF</button>
+<span class="hint">شماره صفحه‌ها خودکار است؛ کادر «Headers and footers» مرورگر لازم نیست</span></div>
+<div class="sheet" data-co="%(co)s" data-num="%(num)s" data-date="%(date)s">
+  <div class="content">
+    <div class="head">
+      <div class="co">%(logo)s
+        <div><h1>%(co)s</h1>
+          <div class="c">%(addr)s<br>تل: %(phone)s &nbsp;|&nbsp; ایمیل: %(email)s</div></div>
+      </div>
+      <div class="ttl">
+        <div class="band">%(title)s</div>
+        <table>
+          <tr><td class="k">شماره</td><td class="v">%(num)s</td></tr>
+          <tr><td class="k">تاریخ</td><td class="v">%(date)s</td></tr>
+          %(tr)s
+        </table>
+      </div>
+    </div>
+    <div class="boxes">
+      <div class="box"><b>طرف قرارداد (مشتری)</b>%(customer)s
+        <br><span class="sm2">قرارداد: %(conname)s</span>
+        <br><span class="sm2">%(calcmode)s</span></div>
+      <div class="box"><b>محصول‌کننده</b>%(producer)s</div>
+      <div class="box"><b>خلاصه</b>تعداد تانکر: %(n)s &nbsp;|&nbsp; وزن محصولی: %(kg)s کیلو</div>
+    </div>
+    <div class="inv"><table>
+      <thead><tr>%(h1)s</tr><tr>%(h2)s</tr></thead>
+      <tbody>%(rows)s</tbody>
+      <tfoot><tr>%(foot)s</tr></tfoot>
+    </table></div>
+    %(misc)s
+    %(tranship)s
+    <h3 class="sec">مجموع فاکتور</h3>
+    %(sums)s
+    <div class="sign">
+      <div class="s"><b>مُهر و امضای شرکت</b><div class="nm">%(co)s</div><div class="ln">امضا و تاریخ</div></div>
+      <div class="s"><b>امضای مشتری</b><div class="nm">%(customer)s</div><div class="ln">امضا و تاریخ</div></div>
+      <div class="s"><b>امضای محصول‌کننده</b><div class="nm">%(producer)s</div><div class="ln">امضا و تاریخ</div></div>
+      <div class="note">این فاکتور پس از مهر و امضای طرفین معتبر است.</div>
+    </div>
+    <div class="foot"><div>%(foot_txt)s</div>
+      <div class="f2">%(co)s — %(phone)s<br>%(addr)s</div></div>
   </div>
-  <div class="boxes">
-    <div class="box"><b>طرف قرارداد (مشتری)</b>%(customer)s<br><span class="sm2">قرارداد: %(conname)s</span>
-      <br><span class="sm2">%(calcmode)s</span></div>
-    <div class="box"><b>محصول‌کننده</b>%(producer)s</div>
-    <div class="box"><b>خلاصه</b>تعداد تانکر: %(n)s &nbsp;|&nbsp; وزن محصولی: %(kg)s کیلو</div>
-  </div>
-  <div class="inv"><table>
-    <thead><tr>%(h1)s</tr><tr>%(h2)s</tr></thead>
-    <tbody>%(rows)s</tbody>
-    <tfoot><tr>%(foot)s</tr></tfoot>
-  </table></div>
-  %(misc)s
-  %(tranship)s
-  <h3 class="sec">مجموع فاکتور</h3>
-  %(sums)s
-  <div class="sign"><div>امضای شرکت</div><div>امضای مشتری</div><div>امضای محصول‌کننده</div></div>
-  <div class="foot"><div>%(foot_txt)s</div><div class="f2">%(co)s — %(phone)s<br>%(addr)s</div></div>
-</div></body></html>""" % {
-        "css": PRINT_CSS, "logo": logo, "co": esc(st.get("company_name", "")),
+</div>
+<script>%(js)s</script>
+</body></html>""" % {
+        "css": PRINT_CSS, "js": PRINT_JS, "logo": logo, "co": esc(st.get("company_name", "")),
         "addr": esc(st.get("company_address", "")), "phone": esc(st.get("company_phone", "")),
         "email": esc(st.get("company_email", "")), "title": esc(st.get("invoice_title", "فاکتور")),
-        "num": esc(inv["number"]), "date": esc(inv["date"]),
-        "tr": '<div style="color:#b45309;font-size:10.5px">ترانشیپ دارد</div>' if inv["tranship"] else "",
+        "num": esc(inv["number"]), "date": esc(inv["date"]), "tr": tr_flag,
         "customer": esc(customer), "conname": esc(con["name"] if con else "—"),
         "calcmode": esc(calc_mode_note(con)),
         "producer": esc(producer), "n": len(items), "kg": money(inv["total_kg"]),
