@@ -2874,8 +2874,9 @@ def h_invoice_print(c, iid):
     has_row_total = bool(c_afn)
 
     # سرصفحه دوطبقه: گروه‌ها + نام اقلام (عمودی)
-    h1 = "<th rowspan='2' class='ix'>#</th><th rowspan='2'>تاریخ</th><th rowspan='2'>بارنامه</th>" \
-         "<th rowspan='2'>ترانزیت</th>"
+    h1 = ("<th rowspan='2' class='ix'>#</th><th rowspan='2'>تاریخ</th><th rowspan='2'>بارنامه</th>"
+          "<th rowspan='2'>ترانزیت</th><th rowspan='2'>وزن<br>بارنامه</th>"
+          "<th rowspan='2'>وزن<br>سیمیر</th>")
     h2 = ""
     if c_afn:
         h1 += "<th colspan='%d' class='grp afn'>هزینه‌های افغانی</th>" % len(c_afn)
@@ -2892,8 +2893,10 @@ def h_invoice_print(c, iid):
     body_rows, foot_cells = [], []
     t_afn = t_usd = t_kg = 0.0
     for idx, it in enumerate(items, start=1):
-        tds = "<td class='ix'>%d</td><td class='d'>%s</td><td>%s</td><td>%s</td>" % (
-            idx, esc(it["date"]), esc(it["waybill_no"] or ""), esc(it["plate"] or "—"))
+        tds = ("<td class='ix'>%d</td><td class='d'>%s</td><td>%s</td><td>%s</td>"
+               "<td class='n'>%s</td><td class='n'>%s</td>"
+               % (idx, esc(it["date"]), esc(it["waybill_no"] or ""), esc(it["plate"] or "—"),
+                  money(it["waybill_weight"]), money(it["product_weight"])))
         row_a = 0.0
         for cid, _nm in c_afn:
             v = amount(cell.get((it["id"], cid)), "AFN")
@@ -2913,6 +2916,8 @@ def h_invoice_print(c, iid):
         body_rows.append("<tr>%s</tr>" % tds)
 
     foot_cells.append("<td class='ix'></td><td colspan='3'>مجموع</td>")
+    foot_cells.append("<td class='n'>%s</td>" % money(sum(float(it["waybill_weight"] or 0) for it in items)))
+    foot_cells.append("<td class='n'>%s</td>" % money(sum(float(it["product_weight"] or 0) for it in items)))
     foot_cells.append("".join("<td class='n'>%s</td>" % money(sum(amount(cell.get((i, cid)), "AFN") for i in ids))
                               for cid, _ in c_afn))
     foot_cells.append("".join("<td class='n'>%s</td>" % money(sum(amount(cell.get((i, cid)), "USD") for i in ids))
