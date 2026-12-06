@@ -84,7 +84,12 @@ def compute_rows(item):
                 afn=(w / TON) * float(contract["cost_per_ton_afn"]))
 
     # فیصدی جنسی: به ازای هر تن، p60 × ۱۰۰۰ کیلو از همان جنس
-    add("فیصدی جنسی (کیلو)", "physical", "KG", "customer", kg=qty_phys)
+    # در حالت «فی تن» می‌شود آن را از قرارداد خاموش کرد (پیش‌فرض: روشن)
+    show_phys = True
+    if ct == "per_ton" and contract and "physical_in_per_ton" in contract.keys():
+        show_phys = bool(contract["physical_in_per_ton"])
+    if show_phys:
+        add("فیصدی جنسی (کیلو)", "physical", "KG", "customer", kg=qty_phys)
 
     # کمیسیون صراف: بر مجموع هزینه افغانی سمت مشتری
     if contract and float(contract["sarraf_comm"]):
@@ -92,11 +97,13 @@ def compute_rows(item):
         add("کمیسیون صراف", "sarraf", "AFN", "customer",
             afn=total_afn * float(contract["sarraf_comm"]) / 100000.0)
 
-    # حالت «تبدیل به دالر به نرخ روز»
+    # حالت «تبدیل به دالر به نرخ روز»: همان مبلغ افغانی به دالر تبدیل و
+    # مبلغ افغانی صفر می‌شود تا مشتری فقط یک‌بار (دالری) بدهکار شود.
     if ct == "convert_usd" and rate:
         for r in rows:
             if r["currency"] == "AFN" and r["amount_afn"]:
                 r["amount_usd"] = round(r["amount_afn"] / rate, 2)
+                r["amount_afn"] = 0.0
     return rows
 
 

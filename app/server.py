@@ -968,6 +968,22 @@ def invoice_contract_opts():
                                         for r in q("SELECT * FROM contracts WHERE closed=0 ORDER BY name")]
 
 
+def calc_mode_note(con):
+    """توضیح خوانا برای مشتری: نوع محاسبه این قرارداد."""
+    if not con:
+        return ""
+    ct = con["calc_type"]
+    if ct == "per_ton":
+        if float(con["cost_per_ton_usd"] or 0) > 0:
+            return "نوع محاسبه: فی تن — %s دالر برای هر تن" % money(con["cost_per_ton_usd"])
+        if float(con["cost_per_ton_afn"] or 0) > 0:
+            return "نوع محاسبه: فی تن — %s افغانی برای هر تن" % money(con["cost_per_ton_afn"])
+        return "نوع محاسبه: فی تن — نرخ فی تن در قرارداد تعیین نشده است"
+    if ct == "convert_usd":
+        return "نوع محاسبه: همه هزینه‌ها به دالر به نرخ ارز روز تبدیل شده است"
+    return "نوع محاسبه: به اساس هزینه (هر قلم جدا)"
+
+
 def h_invoices(c):
     u = c.user
     if not u:
@@ -1516,6 +1532,11 @@ def contract_form(ct=None):
         num("escort", "اسکورت (پیش‌فرض)", ct.get("escort", 0)),
         num("bascule", "باسکول (پیش‌فرض)", ct.get("bascule", 0)),
         txt("note", "شرح", ct.get("note", "")),
+        ('<div class="f"><label>در حالت «فی تن» فیصدی جنسی هم حساب شود؟</label>'
+         '<label style="display:flex;gap:7px;align-items:center;font-weight:400;color:#1e293b">'
+         '<input type="checkbox" name="physical_in_per_ton" value="1"%s style="width:auto"> '
+         'بله (اگر خاموش باشد، در فاکتور فقط هزینه فی تن می‌آید)</label></div>'
+         % (" checked" if ct.get("physical_in_per_ton", 1) else "")),
     ], hidden={"id": ct.get("id", "")})
 
 
@@ -1550,15 +1571,17 @@ def h_contract_save(c):
     args = (c.g("name"), c.gi("party_account_id"), c.g("calc_type"), c.gf("cost_per_ton_usd"),
             c.gf("cost_per_ton_afn"), c.gf("freight_afn_per_kg"), c.gf("freight_usd_per_kg"),
             c.gf("license_comm_per_kg"), c.gf("barchalan_comm"), c.gf("sarraf_comm"),
-            c.gf("misc_afn"), c.gf("misc_usd"), c.gf("escort"), c.gf("bascule"), c.g("note"))
+            c.gf("misc_afn"), c.gf("misc_usd"), c.gf("escort"), c.gf("bascule"), c.g("note"),
+            1 if c.g("physical_in_per_ton") else 0)
     if c.gi("id"):
         ex("""UPDATE contracts SET name=?,party_account_id=?,calc_type=?,cost_per_ton_usd=?,cost_per_ton_afn=?,
               freight_afn_per_kg=?,freight_usd_per_kg=?,license_comm_per_kg=?,barchalan_comm=?,sarraf_comm=?,
-              misc_afn=?,misc_usd=?,escort=?,bascule=?,note=? WHERE id=?""", args + (c.gi("id"),))
+              misc_afn=?,misc_usd=?,escort=?,bascule=?,note=?,physical_in_per_ton=? WHERE id=?""",
+           args + (c.gi("id"),))
     else:
         ex("""INSERT INTO contracts(name,party_account_id,calc_type,cost_per_ton_usd,cost_per_ton_afn,
               freight_afn_per_kg,freight_usd_per_kg,license_comm_per_kg,barchalan_comm,sarraf_comm,
-              misc_afn,misc_usd,escort,bascule,note) VALUES(""" + ",".join("?" * 15) + ")", args)
+              misc_afn,misc_usd,escort,bascule,note,physical_in_per_ton) VALUES(""" + ",".join("?" * 16) + ")", args)
     return msg_ok(c, "/contracts", "قرارداد ذخیره شد.")
 
 
@@ -3001,7 +3024,8 @@ def h_invoice_print(c, iid):
       %(tr)s</div>
   </div>
   <div class="boxes">
-    <div class="box"><b>طرف قرارداد (مشتری)</b>%(customer)s<br><span class="sm2">قرارداد: %(conname)s</span></div>
+    <div class="box"><b>طرف قرارداد (مشتری)</b>%(customer)s<br><span class="sm2">قرارداد: %(conname)s</span>
+      <br><span class="sm2">%(calcmode)s</span></div>
     <div class="box"><b>محصول‌کننده</b>%(producer)s</div>
     <div class="box"><b>خلاصه</b>تعداد تانکر: %(n)s &nbsp;|&nbsp; وزن محصولی: %(kg)s کیلو</div>
   </div>
@@ -3023,6 +3047,7 @@ def h_invoice_print(c, iid):
         "num": esc(inv["number"]), "date": esc(inv["date"]),
         "tr": '<div style="color:#b45309;font-size:10.5px">ترانشیپ دارد</div>' if inv["tranship"] else "",
         "customer": esc(customer), "conname": esc(con["name"] if con else "—"),
+        "calcmode": esc(calc_mode_note(con)),
         "producer": esc(producer), "n": len(items), "kg": money(inv["total_kg"]),
         "h1": h1, "h2": h2, "rows": "".join(body_rows), "foot": "".join(foot_cells),
         "misc": misc, "tranship": tranship, "sums": sums,

@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS contracts(
   misc_usd REAL NOT NULL DEFAULT 0,
   escort REAL NOT NULL DEFAULT 0,
   bascule REAL NOT NULL DEFAULT 0,
+  physical_in_per_ton INTEGER NOT NULL DEFAULT 1,  -- در حالت فی تن، فیصدی جنسی هم حساب شود؟
   closed INTEGER NOT NULL DEFAULT 0,
   note TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -277,9 +278,23 @@ def check_pw(pw, stored):
     return secrets.compare_digest(hash_pw(pw, salt), stored)
 
 
+MIGRATIONS = [
+    ("contracts", "physical_in_per_ton", "INTEGER NOT NULL DEFAULT 1"),
+]
+
+
+def migrate(con):
+    """ستون‌های جدید را به دیتابیس‌های قدیمی اضافه می‌کند."""
+    for table, col, decl in MIGRATIONS:
+        cols = [r[1] for r in con.execute("PRAGMA table_info(%s)" % table)]
+        if cols and col not in cols:
+            con.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, col, decl))
+
+
 def init_db():
     with connect() as con:
         con.executescript(SCHEMA)
+        migrate(con)
         con.commit()
     if not q("SELECT id FROM users LIMIT 1"):
         seed()
