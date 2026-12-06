@@ -105,7 +105,9 @@ th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:right;vert
 th{background:#f4f8fa;font-weight:700;color:#33545e;position:sticky;top:0;font-size:12.2px;letter-spacing:.1px;border-bottom:1px solid #d8e3e8}
 tbody tr:hover{background:#f6fbfc}
 tfoot td{font-weight:700;background:#f1f5f9}
-.num{font-variant-numeric:tabular-nums;direction:ltr;text-align:left;white-space:nowrap;letter-spacing:.1px}
+.num{font-variant-numeric:tabular-nums;direction:ltr;text-align:right;white-space:nowrap;letter-spacing:.1px}
+/* ستون‌های عددی هم‌راستا با عنوان ستون (راست) تا مبلغ درست زیر سربرگ بنشیند */
+th.num,td.num{text-align:right}
 .btn{display:inline-block;background:var(--acc);color:#fff;border:0;border-radius:9px;padding:8px 15px;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit;transition:background .15s,box-shadow .15s;box-shadow:0 1px 2px #0f172a1a}
 .btn:active{transform:translateY(1px)}
 .btn:hover{background:var(--acc2);text-decoration:none;color:#fff}
@@ -2775,7 +2777,9 @@ body{font-family:Vazirmatn,Tahoma,sans-serif;direction:rtl;color:#111827;margin:
 table{width:100%;border-collapse:collapse;font-size:11px}
 th,td{border:1px solid #d1d5db;padding:5px 6px;text-align:right}
 th{background:#f0fdfa;color:#0f766e;font-size:10.5px}
-td.n{font-family:Consolas,monospace;direction:ltr;text-align:left;white-space:nowrap}
+td.n{font-family:Vazirmatn,Consolas,monospace;font-variant-numeric:tabular-nums;direction:ltr;text-align:right;white-space:nowrap}
+th{text-align:right}
+.tot td.n,.tot td:last-child{text-align:right}
 tbody tr:nth-child(even){background:#fafafa}
 .tot{margin-top:10px;display:flex;justify-content:flex-start}
 .tot table{width:62%}
