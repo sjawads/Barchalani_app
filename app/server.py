@@ -2755,13 +2755,13 @@ def h_costs_import_post(c):
 
 # ---------------- فاکتور چاپی / PDF ----------------
 PRINT_CSS = FONT_CSS + """
-@page{size:A4;margin:12mm}
+@page{size:A4 landscape;margin:9mm}
 *{box-sizing:border-box}
 body{font-family:Vazirmatn,Tahoma,sans-serif;direction:rtl;color:#111827;margin:0;background:#e5e7eb}
 .tools{position:sticky;top:0;background:#0d6b7a;padding:10px;text-align:center}
 .tools button{background:#fff;color:#0d6b7a;border:0;border-radius:8px;padding:8px 22px;font-size:14px;
   font-family:inherit;cursor:pointer;font-weight:700}
-.sheet{background:#fff;width:210mm;min-height:297mm;margin:14px auto;padding:14mm;box-shadow:0 2px 14px #0002}
+.sheet{background:#fff;width:297mm;min-height:210mm;margin:14px auto;padding:10mm;box-shadow:0 2px 14px #0002}
 .head{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #0d6b7a;
   padding-bottom:10px;margin-bottom:14px;gap:16px}
 .head .co{display:flex;gap:12px;align-items:center}
@@ -2790,6 +2790,13 @@ tbody tr:nth-child(even){background:#fafafa}
 .foot{border-top:2px solid #0d6b7a;margin-top:18px;padding-top:8px;font-size:10.5px;color:#4b5563;
   display:flex;justify-content:space-between;gap:10px}
 .foot .f2{text-align:left}
+h3.sec{font-size:11.5px;color:#0d6b7a;margin:13px 0 5px;padding-bottom:3px;border-bottom:1.5px solid #0d6b7a55;font-weight:700}
+.det table{font-size:8.9px;table-layout:auto;width:100%}
+.det th,.det td{padding:3px 4px;font-size:8.5px;line-height:1.5;border:1px solid #dbe3e8}
+.det th{background:#f0fdfa;color:#0f766e;font-size:8.1px;font-weight:700;vertical-align:bottom}
+.det td.n,.det th{white-space:nowrap}
+.det tfoot td{background:#f0fdfa;font-weight:700}
+.det tbody tr:nth-child(even){background:#fafcfd}
 @media print{.tools{display:none}body{background:#fff}.sheet{margin:0;box-shadow:none;width:auto;min-height:auto;padding:0}}
 """
 
@@ -2807,33 +2814,158 @@ def h_invoice_print(c, iid):
     con = q("SELECT * FROM contracts WHERE id=?", (inv["contract_id"],), one=True)
     customer = acc_name(con["party_account_id"]) if con else "—"
     producer = acc_name(inv["producer_account_id"])
-    items = q("SELECT * FROM items WHERE invoice_id=? ORDER BY id", (inv["id"],))
-    rows, tot_afn, tot_usd = [], 0, 0
-    for i, it in enumerate(items, start=1):
-        t = calc.item_totals(it["id"])
-        tot_afn += t["afn_customer"]
-        tot_usd += t["usd_customer"]
-        rows.append("<tr><td>%d</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
-                    "<td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td>"
-                    "<td class='n'>%s</td></tr>"
-                    % (i, esc(it["date"]), esc(it["waybill_no"] or ""), esc(it["driver_name"] or ""),
-                       esc(it["plate"] or ""), esc(prod_name(it["product_id"])),
-                       money(it["waybill_weight"]), money(it["product_weight"]),
-                       money(t["afn_customer"]), money(t["usd_customer"]), money(t["phys_kg"])))
-    misc_rows = []
+    items = q("SELECT * FROM items WHERE invoice_id=? ORDER BY date, id", (inv["id"],))
+    ids = [it["id"] for it in items]
+
+    costs = []
+    if ids:
+        ph = ",".join("?" * len(ids))
+        costs = q("""SELECT ic.*, ct.name, ct.currency, ct.sort, ct.id cid FROM item_costs ic
+                     JOIN cost_types ct ON ct.id=ic.cost_type_id
+                     WHERE ic.side='customer' AND ic.item_id IN (%s)
+                     ORDER BY ct.sort, ct.id""" % ph, tuple(ids))
+    cell = {}
+    for r in costs:
+        cell[(r["item_id"], r["cid"])] = r
+
+    def amount(row, cur):
+        if row is None:
+            return 0.0
+        if cur == "USD":
+            return float(row["amount_usd"] or 0)
+        if cur == "KG":
+            return float(row["qty_kg"] or 0)
+        return float(row["amount_afn"] or 0)
+
+    names = {}
+    for r in costs:
+        names.setdefault((r["sort"], r["cid"]), (r["name"], r["currency"]))
+
+    def block_cols(cur):
+        """ستون‌هایی که در این فاکتور مقدار غیرصفر دارند (صفرها چاپ نمی‌شوند)."""
+        out = []
+        for (_s, cid), (name, cur2) in sorted(names.items()):
+            if cur2 != cur:
+                continue
+            vals = [amount(cell.get((i, cid)), cur) for i in ids]
+            if any(abs(v) > 0.0001 for v in vals):
+                out.append((cid, name))
+        return out
+
+    BLOCK_TITLES = {"AFN": "هزینه‌های افغانی", "USD": "هزینه‌های دالری", "KG": "فیصدی جنسی (کیلو)"}
+
+    def block_html(cur):
+        cols = block_cols(cur)
+        if not cols:
+            return ""
+        th = "<th>#</th><th>بارنامه</th><th>تاریخ</th><th>راننده</th>"
+        th += "".join("<th>%s</th>" % esc(nm) for _cid, nm in cols)
+        th += "<th>مجموع</th>"
+        rows_html = []
+        col_tot = {cid: 0.0 for cid, _ in cols}
+        grand = 0.0
+        for idx, it in enumerate(items, start=1):
+            tds = "<td>%d</td><td>%s</td><td>%s</td><td>%s</td>" % (
+                idx, esc(it["waybill_no"] or ""), esc(it["date"]), esc(it["driver_name"] or ""))
+            row_tot = 0.0
+            for cid, _nm in cols:
+                v = amount(cell.get((it["id"], cid)), cur)
+                col_tot[cid] += v
+                row_tot += v
+                tds += "<td class='n'>%s</td>" % (money(v) if abs(v) > 0.0001 else "—")
+            grand += row_tot
+            tds += "<td class='n'><b>%s</b></td>" % money(row_tot)
+            rows_html.append("<tr>%s</tr>" % tds)
+        foot = "<td colspan='4'>مجموع</td>"
+        foot += "".join("<td class='n'><b>%s</b></td>" % money(col_tot[cid]) for cid, _ in cols)
+        foot += "<td class='n'><b>%s</b></td>" % money(grand)
+        return ('<h3 class="sec">%s</h3><div class="det"><table><thead><tr>%s</tr></thead>'
+                '<tbody>%s</tbody><tfoot><tr>%s</tr></tfoot></table></div>'
+                % (esc(BLOCK_TITLES.get(cur, cur)), th, "".join(rows_html), foot))
+
+    # جدول خلاصه تانکرها (بدون مبالغ؛ مبالغ در جدول تفصیلی است)
+    sm = []
+    for idx, it in enumerate(items, start=1):
+        sm.append("<tr><td>%d</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
+                  "<td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td></tr>"
+                  % (idx, esc(it["date"]), esc(it["waybill_no"] or ""), esc(it["driver_name"] or ""),
+                     esc(it["plate"] or ""), esc(prod_name(it["product_id"])),
+                     money(it["waybill_weight"]), money(it["product_weight"]),
+                     money(round(float(it["product_weight"] or 0) * 0.006, 2))))
+
+    # مصارف متفرقه فاکتور (فقط غیرصفر)
+    misc_rows, misc_afn, misc_usd = [], 0.0, 0.0
     for r in q("""SELECT ie.*, ct.name FROM invoice_expenses ie
                   LEFT JOIN cost_types ct ON ct.id=ie.cost_type_id
                   WHERE ie.invoice_id=? ORDER BY ie.id""", (inv["id"],)):
-        misc_rows.append("<tr><td>%s</td><td>%s</td><td class='n'>%s</td><td class='n'>%s</td></tr>"
-                         % (esc(r["name"] or "متفرقه"),
+        a, d = float(r["amount_afn"] or 0), float(r["amount_usd"] or 0)
+        if abs(a) < 0.0001 and abs(d) < 0.0001:
+            continue
+        misc_afn += a if r["side"] == "customer" else 0
+        misc_usd += d if r["side"] == "customer" else 0
+        misc_rows.append("<tr><td>%s</td><td>%s</td><td>%s</td><td class='n'>%s</td><td class='n'>%s</td></tr>"
+                         % (esc(r["date"] or ""), esc(r["name"] or "متفرقه"),
                             "مشتری" if r["side"] == "customer" else "محصول‌کننده",
-                            money(r["amount_afn"]), money(r["amount_usd"])))
+                            money(a) if a else "—", money(d) if d else "—"))
     misc = ""
     if misc_rows:
-        misc = ('<table style="margin-top:10px"><thead><tr><th>مصارف متفرقه فاکتور</th><th>سمت</th>'
-                '<th>افغانی</th><th>دالری</th></tr></thead><tbody>' + "".join(misc_rows) + "</tbody></table>")
+        misc = ('<h3 class="sec">مصارف متفرقه این فاکتور</h3><div class="det"><table><thead><tr>'
+                '<th>تاریخ</th><th>شرح</th><th>سمت</th><th>افغانی</th><th>دالری</th></tr></thead>'
+                '<tbody>%s</tbody></table></div>' % "".join(misc_rows))
+
+    # ترانشیپ
+    trs = q("SELECT * FROM tranships WHERE invoice_id=? ORDER BY id", (inv["id"],))
+    tranship = ""
+    if trs:
+        tr_rows = []
+        t_afn = t_usd = 0.0
+        for idx, t in enumerate(trs, start=1):
+            ca = q("SELECT COALESCE(SUM(amount_afn),0) a, COALESCE(SUM(amount_usd),0) u "
+                   "FROM tranship_costs WHERE tranship_id=?", (t["id"],), one=True)
+            t_afn += ca["a"]; t_usd += ca["u"]
+            tr_rows.append("<tr><td>%d</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
+                           "<td class='n'>%s</td><td class='n'>%s</td><td class='n'>%s</td></tr>"
+                           % (idx, esc(t["date"]), esc(t["plate"] or ""), esc(t["driver_name"] or ""),
+                              esc(t["driver_phone"] or ""), money(t["weight"]),
+                              money(ca["a"]) if ca["a"] else "—", money(ca["u"]) if ca["u"] else "—"))
+        tranship = ('<h3 class="sec">تانکرهای ترانشیپ‌شده</h3><div class="det"><table><thead><tr>'
+                    '<th>#</th><th>تاریخ</th><th>پلاک</th><th>راننده</th><th>تماس</th><th>وزن</th>'
+                    '<th>افغانی</th><th>دالری</th></tr></thead><tbody>%s</tbody>'
+                    '<tfoot><tr><td colspan="5">مجموع ترانشیپ</td><td class="n">%s</td>'
+                    '<td class="n">%s</td><td class="n">%s</td></tr></tfoot>'
+                    '</table></div>'
+                    % ("".join(tr_rows), money(sum(float(t["weight"] or 0) for t in trs)),
+                       money(t_afn), money(t_usd)))
+    elif inv["tranship"]:
+        tranship = ('<h3 class="sec">ترانشیپ</h3><div class="det"><p class="mut" '
+                    'style="font-size:10px">این فاکتور ترانشیپ دارد (هنوز جزئیات تانکر ترانشیپ ثبت نشده است).'
+                    '</p></div>')
+
+    tank_afn = sum(amount(r, "AFN") for r in costs)
+    tank_usd = sum(amount(r, "USD") for r in costs)
+    tr_afn = tr_usd_t = 0.0
+    for t in trs:
+        ca = q("SELECT COALESCE(SUM(amount_afn),0) a, COALESCE(SUM(amount_usd),0) u "
+               "FROM tranship_costs WHERE tranship_id=?", (t["id"],), one=True)
+        tr_afn += ca["a"]; tr_usd_t += ca["u"]
+    parts = [("مجموع وزن محصولی", money(inv["total_kg"]) + " کیلو")]
+    parts.append(("هزینه تانکرها (افغانی)", money(tank_afn)))
+    if misc_afn:
+        parts.append(("مصارف متفرقه فاکتور (افغانی)", money(misc_afn)))
+    if tr_afn:
+        parts.append(("هزینه ترانشیپ (افغانی)", money(tr_afn)))
+    parts.append(("مجموع هزینه افغانی", money(inv["total_afn_customer"])))
+    if tank_usd:
+        parts.append(("هزینه تانکرها (دالری)", money(tank_usd)))
+    if misc_usd:
+        parts.append(("مصارف متفرقه فاکتور (دالری)", money(misc_usd)))
+    if tr_usd_t:
+        parts.append(("هزینه ترانشیپ (دالری)", money(tr_usd_t)))
+    if tank_usd or misc_usd or tr_usd_t:
+        parts.append(("مجموع هزینه دالری", money(inv["total_usd_customer"])))
+    parts.append(("بدهی جنسی (فیصدی مواد نفت)", money(inv["total_phys_kg"]) + " کیلو"))
+    tot_rows = "".join("<tr><td>%s</td><td class=\"n\">%s</td></tr>" % (esc(a), v) for a, v in parts)
     logo = ('<img src="%s" alt="logo">' % st.get("logo")) if st.get("logo") else ""
-    foot = esc(st.get("footer_text", ""))
     html = """<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
 <title>%(num)s</title><style>%(css)s</style></head><body>
 <div class="tools"><button onclick="window.print()">چاپ / ذخیره PDF</button></div>
@@ -2850,16 +2982,17 @@ def h_invoice_print(c, iid):
     <div class="box"><b>محصول‌کننده</b>%(producer)s</div>
     <div class="box"><b>خلاصه</b>تعداد تانکر: %(n)s<br>وزن محصولی: %(kg)s کیلو<br>جنسی: %(phys)s کیلو</div>
   </div>
-  <table><thead><tr><th>#</th><th>تاریخ</th><th>بارنامه</th><th>راننده</th><th>ترانزیت</th><th>نوع بار</th>
-    <th>وزن بارنامه</th><th>وزن محصولی</th><th>هزینه افغانی</th><th>هزینه دالری</th><th>جنسی (کیلو)</th>
-  </tr></thead><tbody>%(rows)s</tbody></table>
+  <h3 class="sec">تانکرهای این فاکتور</h3>
+  <div class="det"><table><thead><tr><th>#</th><th>تاریخ</th><th>بارنامه</th><th>راننده</th><th>ترانزیت</th>
+    <th>نوع بار</th><th>وزن بارنامه</th><th>وزن محصولی</th><th>جنسی (کیلو)</th></tr></thead>
+    <tbody>%(sm)s</tbody></table></div>
+  %(blk_afn)s
+  %(blk_usd)s
+  %(blk_kg)s
   %(misc)s
-  <div class="tot"><table>
-    <tr><td>مجموع وزن محصولی</td><td class="n">%(kg)s کیلو</td></tr>
-    <tr><td>مجموع هزینه افغانی</td><td class="n">%(ta)s</td></tr>
-    <tr><td>مجموع هزینه دالری</td><td class="n">%(tu)s</td></tr>
-    <tr><td>بدهی جنسی (فیصدی مواد نفت)</td><td class="n">%(phys)s کیلو</td></tr>
-  </table></div>
+  %(tranship)s
+  <h3 class="sec">جمع فاکتور</h3>
+  <div class="tot"><table>%(totrows)s</table></div>
   <div class="sign"><div>امضای شرکت</div><div>امضای مشتری</div><div>امضای محصول‌کننده</div></div>
   <div class="foot"><div>%(foot)s</div><div class="f2">%(co)s — %(phone)s<br>%(addr)s</div></div>
 </div></body></html>""" % {
@@ -2870,8 +3003,12 @@ def h_invoice_print(c, iid):
         "tr": '<div style="color:#b45309;font-size:11px">ترانشیپ دارد</div>' if inv["tranship"] else "",
         "customer": esc(customer), "conname": esc(con["name"] if con else "—"),
         "producer": esc(producer), "n": len(items), "kg": money(inv["total_kg"]),
-        "phys": money(inv["total_phys_kg"]), "rows": "".join(rows), "misc": misc,
-        "ta": money(tot_afn), "tu": money(tot_usd), "foot": foot,
+        "phys": money(inv["total_phys_kg"]), "sm": "".join(sm),
+        "blk_afn": block_html("AFN"), "blk_usd": block_html("USD"), "blk_kg": block_html("KG"),
+        "misc": misc, "tranship": tranship,
+        "totrows": tot_rows, "ta": money(inv["total_afn_customer"]),
+        "tu": money(inv["total_usd_customer"]),
+        "foot": esc(st.get("footer_text", "")),
     }
     return ("html", html)
 
