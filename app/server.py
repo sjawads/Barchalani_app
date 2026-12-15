@@ -236,6 +236,7 @@ NAV = [
     ("/products", "کالاها", "masters"),
     ("/ports", "بنادر", "masters"),
     ("/cost-types", "کاتالوگ هزینه", "masters"),
+    ("/items/fields", "کاتالوگ مشخصات تانکر", "masters"),
     ("/users", "کاربران", "user"),
     ("/settings", "تنظیمات فاکتور", "settings"),
 ]
@@ -1327,7 +1328,8 @@ def h_cost_types(c):
             + rows_to_table(rows, [("name", "نام هزینه"), ("rule", "قاعده محاسبه"), ("cur", "واحد"),
                                    ("side", "سمت پیش‌فرض"), ("sort", "ترتیب"), ("st", "وضعیت", "", True),
                                    ("act", "", "", True)])
-            + '<div class="actions"><a class="btn" href="/cost-types/new">هزینه جدید</a></div>')
+            + ('<div class="actions"><a class="btn" href="/cost-types/new">هزینه جدید</a>'
+               '<a class="btn gray" href="/items/fields">کاتالوگ مشخصات تانکر</a></div>'))
     return ("html", layout(c.user, "کاتالوگ هزینه", body, "/cost-types", c.query.get("msg")))
 
 
@@ -1825,8 +1827,9 @@ def h_item_fields(c):
             + rows_to_table(rows, [("name", "نام فیلد"), ("ty", "نوع"), ("opt", "گزینه‌ها"), ("unit", "واحد"),
                                    ("lst", "در فهرست", "", True), ("req", "اجباری", "", True),
                                    ("st", "وضعیت", "", True), ("act", "", "", True)])
-            + '<div class="actions"><a class="btn" href="/items/fields/new">فیلد جدید</a>'
-            '<a class="btn gray" href="/items">بازگشت به تانکرها</a></div>')
+            + ('<div class="actions"><a class="btn" href="/items/fields/new">فیلد جدید</a>'
+               '<a class="btn gray" href="/cost-types">کاتالوگ هزینه‌ها</a>'
+               '<a class="btn gray" href="/items">بازگشت به تانکرها</a></div>'))
     return ("html", layout(c.user, "کاتالوگ مشخصات", body, "/items", c.query.get("msg")))
 
 
@@ -2063,7 +2066,9 @@ def item_form(it=None, invoice_id=None):
     extras = extra_fields_form(it.get("id"))
     if extras:
         fields += ['<div class="f" style="grid-column:1/-1"><label style="color:#0d6b7a">'
-                   'مشخصات تکمیلی (کاتالوگ مشخصات)</label></div>'] + extras
+                   'مشخصات تکمیلی (کاتالوگ مشخصات)</label>'
+                   '<a class="lnk" href="/items/fields" style="margin-inline-start:8px;font-size:11.5px">'
+                   'افزودن/ویرایش فیلدها</a></div>'] + extras
     return frm("/items/save", fields, hidden={"id": it.get("id", "")})
 
 
