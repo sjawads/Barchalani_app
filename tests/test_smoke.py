@@ -82,8 +82,9 @@ def main():
     print("۶) ورود گروهی تانکر + هزینه در یک فایل")
     import server
     cols, sample = server.template_cols()
-    check("قالب اکسل هم مشخصات تانکر و هم ستون‌های هزینه دارد",
-          len(cols) == len(server.CSV_COLS) + len(server.cost_columns()) and len(cols) > len(server.CSV_COLS))
+    check("قالب اکسل مشخصات تانکر + کاتالوگ مشخصات + ستون‌های هزینه را دارد",
+          len(cols) == len(server.CSV_COLS) + len(server.item_field_defs()) + len(server.cost_columns())
+          and len(cols) > len(server.CSV_COLS))
     roles = server.detect_roles(["تاریخ", "شماره_بارنامه", "فواید عامه", "فواید عامه (محصول‌کننده)"])
     check("نام ستون‌ها تشخیص داده می‌شود (ترتیب مهم نیست)",
           roles[0] == ("f", "date") and roles[1] == ("f", "waybill_no")
@@ -93,7 +94,25 @@ def main():
           server.detect_roles(["شماره بارنامه"])[0] == ("f", "waybill_no"))
     check("عدد فارسی و جداکننده هزار پذیرفته می‌شود", server.fnum("۲۵٬۰۰۰") == 25000 and server.fnum("1,200") == 1200)
 
-    print("۷) حذف/بستن حساب و قرارداد")
+    print("۷) کاتالوگ مشخصات تانکر")
+    seeds = [d["name"] for d in server.item_field_defs(active_only=False)]
+    check("فیلد «پلیت ترانشیپ» در کاتالوگ موجود است", "پلیت ترانشیپ" in seeds, seeds)
+    nf = ex("INSERT INTO item_field_defs(name,ftype,unit,sort,show_in_list,active) VALUES('نمبر کانتینر','text','',30,1,1)")
+    check("فیلد جدید کاتالوگ ساخته شد", any(d["name"] == "نمبر کانتینر" for d in server.item_field_defs()))
+    roles = server.detect_roles(["تاریخ", "نمبر کانتینر", "فواید عامه"])
+    check("ستون اکسل با نام فیلد کاتالوگ شناسایی می‌شود",
+          roles[1] is not None and roles[1][0] == "v" and roles[1][1] == nf, roles)
+    server.save_extra_fields(iid, {"ef_%d" % nf: "CN-4455"})
+    check("مقدار فیلد کاتالوگ برای تانکر ذخیره شد",
+          server.item_field_values(iid).get(nf) == "CN-4455", server.item_field_values(iid))
+    check("نمایش «مشخصات تکمیلی» شامل مقدار ذخیره‌شده است", "CN-4455" in server.extra_fields_line(iid))
+    check("فیلد دارای مقدار، در فهرست ستون دارد",
+          any(d["id"] == nf for d in server.item_field_defs(in_list_only=True)))
+    check("فیلد دارای مقدار قابل حذف نیست (باید غیرفعال شود)", server.item_field_value_count(nf) == 1)
+    ex("UPDATE item_field_values SET value='' WHERE field_id=?", (nf,))
+    check("بعد از خالی شدن مقدار، حذف مجاز است", server.item_field_value_count(nf) == 0)
+
+    print("۸) حذف/بستن حساب و قرارداد")
     fresh = ex("INSERT INTO accounts(name,type) VALUES('حساب آزمایشی حذف','other')")
     check("حساب بدون ارجاع، مرجعی ندارد و حذف‌شدنی است", server.account_refs(fresh) == [], server.account_refs(fresh))
     used = q("SELECT producer_account_id a FROM invoices LIMIT 1", one=True)["a"]

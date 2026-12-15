@@ -211,6 +211,8 @@ table.dense tfoot td{padding:6px 8px;background:#f8fafc;font-weight:700;font-siz
 .tabs a.flt.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 td form{display:inline-block;margin:0}
 td form .btn{vertical-align:middle}
+
+p.extras{margin:4px 0 2px;font-size:12.5px;color:#0f172a;background:#f1f7f8;border:1px solid #d8ebee;border-radius:8px;padding:6px 10px}
 """
 
 NAV = [
@@ -1677,6 +1679,209 @@ def h_tranship_save(c):
 
 
 # ---------------- تانکرها ----------------
+# ---------------- کاتالوگ مشخصات تانکر ----------------
+FIELD_TYPES = [("text", "متن"), ("num", "عدد"), ("date", "تاریخ"), ("select", "انتخابی"), ("check", "تیک (بله/خیر)")]
+
+
+def item_field_defs(active_only=True, in_list_only=False):
+    sql = "SELECT * FROM item_field_defs"
+    cond = []
+    if active_only:
+        cond.append("active=1")
+    if in_list_only:
+        cond.append("show_in_list=1")
+    if cond:
+        sql += " WHERE " + " AND ".join(cond)
+    return q(sql + " ORDER BY sort,id")
+
+
+def item_field_values(iid):
+    return {r["field_id"]: r["value"] for r in
+            q("SELECT field_id,value FROM item_field_values WHERE item_id=?", (iid,))}
+
+
+def item_field_value_count(fid):
+    return q("SELECT COUNT(*) c FROM item_field_values WHERE field_id=? AND value<>''", (fid,), one=True)["c"]
+
+
+def extra_field_input(d, value):
+    """یک ورودی فرم برای فیلد کاتالوگ مشخصات می‌سازد."""
+    name = "ef_%d" % d["id"]
+    label = d["name"] + ((" (%s)" % d["unit"]) if d["unit"] else "")
+    hint = d["note"] or ""
+    if d["ftype"] == "num":
+        return num(name, label, value or "", d["required"], hint)
+    if d["ftype"] == "date":
+        return datef(name, label, J.parse(value) if value else None, d["required"])
+    if d["ftype"] == "select":
+        opts = [("", "—")] + [(o.strip(), o.strip()) for o in (d["options"] or "").split(",") if o.strip()]
+        return sel(name, label, opts, value, d["required"], hint)
+    if d["ftype"] == "check":
+        return chk(name, label, value == "1")
+    return txt(name, label, value, d["required"], "text", hint)
+
+
+def extra_fields_form(iid=None):
+    vals = item_field_values(iid) if iid else {}
+    return [extra_field_input(d, vals.get(d["id"], "")) for d in item_field_defs()]
+
+
+def save_extra_fields(iid, form):
+    for d in item_field_defs(active_only=False):
+        key = "ef_%d" % d["id"]
+        if d["ftype"] == "check":
+            val = "1" if form.get(key) else "0"
+        else:
+            if key not in form:
+                continue
+            val = (form.get(key) or "").strip()
+        cur = q("SELECT id FROM item_field_values WHERE item_id=? AND field_id=?", (iid, d["id"]), one=True)
+        if cur:
+            ex("UPDATE item_field_values SET value=? WHERE id=?", (val, cur["id"]))
+        elif val:
+            ex("INSERT INTO item_field_values(item_id,field_id,value) VALUES(?,?,?)", (iid, d["id"], val))
+
+
+def extra_fields_line(iid):
+    """خط خواندنی «مشخصات تکمیلی» برای صفحه تانکر."""
+    out = []
+    for r in q("""SELECT d.name,d.unit,v.value FROM item_field_values v
+                  JOIN item_field_defs d ON d.id=v.field_id
+                  WHERE v.item_id=? AND v.value<>'' AND v.value<>'0' ORDER BY d.sort,d.id""", (iid,)):
+        out.append("%s: <b>%s</b>" % (esc(r["name"]), esc(r["value"] + ((" " + r["unit"]) if r["unit"] else ""))))
+    return ('<p class="extras">%s</p>' % " &nbsp;|&nbsp; ".join(out)) if out else ""
+
+
+def h_item_fields(c):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    rows = []
+    for d in q("SELECT * FROM item_field_defs ORDER BY sort,id"):
+        rows.append(dict(name=esc(d["name"]), ty=esc(dict(FIELD_TYPES).get(d["ftype"], d["ftype"])),
+                         opt=esc(d["options"] or "—"), unit=esc(d["unit"] or "—"),
+                         lst="✔" if d["show_in_list"] else "—",
+                         req="✔" if d["required"] else "—",
+                         st="<span class='pill g'>فعال</span>" if d["active"] else "<span class='pill r'>غیرفعال</span>",
+                         act=('<a class="btn sm gray" href="/items/fields/edit/%d">ویرایش</a> ' % d["id"]
+                              + ('<form method="post" action="/items/fields/toggle" style="display:inline">'
+                                 '<input type="hidden" name="id" value="%d">'
+                                 '<button class="btn sm gray">%s</button></form>'
+                                 % (d["id"], "غیرفعال" if d["active"] else "فعال"))
+                              + (' <form method="post" action="/items/fields/delete" style="display:inline" '
+                                 'onsubmit="return confirm(\'این فیلد از کاتالوگ حذف شود؟\')">'
+                                 '<input type="hidden" name="id" value="%d">'
+                                 '<button class="btn sm red">حذف</button></form>' % d["id"]))))
+    body = ('<h1>کاتالوگ مشخصات تانکر</h1>'
+            '<p class="mut">هر چیزی که لازم است در مشخصات تانکر پرسیده شود (مثل «پلیت ترانشیپ»، '
+            '«نمبر کانتینر»، «شماره جواز»…) همین‌جا اضافه کنید — بدون تغییر ساختار برنامه. '
+            'فیلد جدید بی‌درنگ در فرم ثبت/ویرایش تانکر، قالب اکسل و صفحه تانکر ظاهر می‌شود.</p>'
+            + rows_to_table(rows, [("name", "نام فیلد"), ("ty", "نوع"), ("opt", "گزینه‌ها"), ("unit", "واحد"),
+                                   ("lst", "در فهرست", "", True), ("req", "اجباری", "", True),
+                                   ("st", "وضعیت", "", True), ("act", "", "", True)])
+            + '<div class="actions"><a class="btn" href="/items/fields/new">فیلد جدید</a>'
+            '<a class="btn gray" href="/items">بازگشت به تانکرها</a></div>')
+    return ("html", layout(c.user, "کاتالوگ مشخصات", body, "/items", c.query.get("msg")))
+
+
+def item_field_form(d=None):
+    d = d or {}
+    return frm("/items/fields/save", [
+        txt("name", "نام فیلد", d.get("name", ""), True,
+            hint="همین نام در ستون اکسل هم شناسایی می‌شود."),
+        sel("ftype", "نوع", FIELD_TYPES, d.get("ftype", "text")),
+        txt("options", "گزینه‌ها (برای نوع انتخابی)", d.get("options", ""),
+            hint="با ویرگول جدا کنید: بله, خیر, ندارد"),
+        txt("unit", "واحد", d.get("unit", ""), hint="مثلاً کیلو، لیتر، افغانی — خالی بگذارید اگر ندارد."),
+        num("sort", "ترتیب نمایش", d.get("sort", 100)),
+        txt("note", "توضیح راهنما", d.get("note", "")),
+        chk("show_in_list", "در فهرست تانکرها ستون داشته باشد", bool(d.get("show_in_list", 1))),
+        chk("required", "پر کردن آن اجباری باشد", bool(d.get("required", 0))),
+        chk("active", "فعال", bool(d.get("active", 1))),
+    ], hidden={"id": d.get("id", "")})
+
+
+def h_item_field_new(c):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    return ("html", layout(c.user, "فیلد جدید", '<h1>فیلد جدید مشخصات تانکر</h1><div class="card">%s</div>'
+                           % item_field_form(), "/items", crumbs=[("تانکرها", "/items"),
+                                                                  ("کاتالوگ مشخصات", "/items/fields"),
+                                                                  ("فیلد جدید", None)]))
+
+
+def h_item_field_edit(c, fid):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    d = q("SELECT * FROM item_field_defs WHERE id=?", (int(fid),), one=True)
+    if not d:
+        return ("html", layout(c.user, "یافت نشد", '<div class="err">فیلد وجود ندارد.</div>'))
+    return ("html", layout(c.user, "ویرایش فیلد", '<h1>ویرایش فیلد</h1><div class="card">%s</div>'
+                           % item_field_form(dict(d)), "/items",
+                           crumbs=[("تانکرها", "/items"), ("کاتالوگ مشخصات", "/items/fields"),
+                                   (d["name"], None)]))
+
+
+def h_item_field_save(c):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    name = c.g("name").strip()
+    if not name:
+        return msg_ok(c, "/items/fields", "نام فیلد خالی است.")
+    vals = (c.g("ftype"), c.g("options").strip(), c.g("unit").strip(), c.gf("sort"),
+            1 if c.g("show_in_list") else 0, 1 if c.g("required") else 0, 1 if c.g("active") else 0,
+            c.g("note").strip())
+    dup = q("SELECT id FROM item_field_defs WHERE name=?", (name,), one=True)
+    if c.gi("id"):
+        if dup and dup["id"] != c.gi("id"):
+            return msg_ok(c, "/items/fields", "فیلدی با همین نام از قبل هست.")
+        ex("""UPDATE item_field_defs SET name=?,ftype=?,options=?,unit=?,sort=?,show_in_list=?,
+              required=?,active=?,note=? WHERE id=?""", (name,) + vals + (c.gi("id"),))
+    else:
+        if dup:
+            return msg_ok(c, "/items/fields", "فیلدی با همین نام از قبل هست.")
+        ex("""INSERT INTO item_field_defs(name,ftype,options,unit,sort,show_in_list,required,active,note)
+              VALUES(?,?,?,?,?,?,?,?,?)""", (name,) + vals)
+    return msg_ok(c, "/items/fields", "فیلد مشخصات ذخیره شد.")
+
+
+def h_item_field_toggle(c):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    d = q("SELECT * FROM item_field_defs WHERE id=?", (c.gi("id"),), one=True)
+    if not d:
+        return msg_ok(c, "/items/fields", "فیلد پیدا نشد.")
+    ex("UPDATE item_field_defs SET active=? WHERE id=?", (0 if d["active"] else 1, d["id"]))
+    return msg_ok(c, "/items/fields", "وضعیت فیلد عوض شد.")
+
+
+def h_item_field_delete(c):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    fid = c.gi("id")
+    d = q("SELECT * FROM item_field_defs WHERE id=?", (fid,), one=True)
+    if not d:
+        return msg_ok(c, "/items/fields", "فیلد پیدا نشد.")
+    n = item_field_value_count(fid)
+    if n:
+        return ("html", layout(c.user, "حذف نشد",
+                              '<div class="err">این فیلد در %d تانکر مقدار دارد و حذف نمی‌شود؛ '
+                              'به‌جای حذف آن را «غیرفعال» کنید تا در فرم‌های جدید دیده نشود و '
+                              'مقادیر قبلی محفوظ بماند.</div>'
+                              '<div class="actions"><a class="btn gray" href="/items/fields">بازگشت</a>'
+                              '<form method="post" action="/items/fields/toggle" style="display:inline">'
+                              '<input type="hidden" name="id" value="%d">'
+                              '<button class="btn">غیرفعال کردن</button></form></div>'
+                              % (n, fid)))
+    ex("DELETE FROM item_field_defs WHERE id=?", (fid,))
+    return msg_ok(c, "/items/fields", "فیلد حذف شد.")
+
+
 def h_items(c):
     u = c.user
     if not u:
@@ -1691,6 +1896,11 @@ def h_items(c):
         where.append("producer_account_id=?")
         args.append(u["account_id"])
     sql = "SELECT * FROM items" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY date DESC, id DESC"
+    list_defs = item_field_defs(in_list_only=True)
+    fmap = {(r["item_id"], r["field_id"]): r["value"] for r in
+            q("""SELECT v.item_id,v.field_id,v.value FROM item_field_values v
+                  JOIN item_field_defs d ON d.id=v.field_id
+                  WHERE d.show_in_list=1 AND d.active=1""")}
     rows = []
     for it in q(sql, tuple(args)):
         t = calc.item_totals(it["id"])
@@ -1701,10 +1911,13 @@ def h_items(c):
                          inv=esc(q("SELECT number FROM invoices WHERE id=?", (it["invoice_id"],), one=True)["number"]
                                  if it["invoice_id"] else "—"),
                          afn=money(t["afn_customer"]), ph=money(t["phys_kg"])))
+        for d in list_defs:
+            rows[-1]["x%d" % d["id"]] = esc(fmap.get((it["id"], d["id"]), ""))
     tbl = rows_to_table(rows, [("chk", "", "", True), ("link", "بارنامه", "", True), ("date", "تاریخ"),
                                ("plate", "ترانزیت"), ("driver", "راننده"), ("prod", "نوع بار"),
                                ("w", "وزن محصولی", "num"), ("inv", "فاکتور"), ("afn", "هزینه مشتری", "num"),
-                               ("ph", "جنسی (کیلو)", "num")])
+                               ("ph", "جنسی (کیلو)", "num")]
+                              + [("x%d" % d["id"], d["name"]) for d in list_defs])
     bulk = ""
     if can(u, "item") or can(u, "invoice"):
         bulk = ('<form id="bulk" method="post" action="/items/bulk" class="actions">'
@@ -1724,7 +1937,8 @@ def h_items(c):
             + tbl + bulk
             + ('<div class="actions"><a class="btn" href="/items/new">ثبت تانکر</a>'
                '<a class="btn gray" href="/items/import">ورود گروهی از اکسل (مشخصات + هزینه‌ها)</a>'
-               '<a class="btn gray" href="/items/template.csv">دانلود قالب تانکرها</a></div>' if can(u, "item") else "")
+               '<a class="btn gray" href="/items/template.csv">دانلود قالب تانکرها</a>'
+               '<a class="btn gray" href="/items/fields">کاتالوگ مشخصات تانکر</a></div>' if can(u, "item") else "")
             + ('<div class="actions"><a class="btn gray" href="/items/costs/import">ورود گروهی هزینه‌ها (تنها هزینه)</a>'
                '<a class="btn gray" href="/items/costs/template.csv">دانلود قالب هزینه‌ها</a></div>'
                if can(u, "cost") else ""))
@@ -1787,6 +2001,10 @@ def item_form(it=None, invoice_id=None):
             bool(it.get("charge_on_waybill", 0))),
         txt("note", "شرح", it.get("note", "")),
     ]
+    extras = extra_fields_form(it.get("id"))
+    if extras:
+        fields += ['<div class="f" style="grid-column:1/-1"><label style="color:#0d6b7a">'
+                   'مشخصات تکمیلی (کاتالوگ مشخصات)</label></div>'] + extras
     return frm("/items/save", fields, hidden={"id": it.get("id", "")})
 
 
@@ -1843,6 +2061,7 @@ def h_item_save(c):
               plate=?,product_id=?,port_id=?,license_id=?,cargo_owner_id=?,producer_account_id=?,
               waybill_weight=?,product_weight=?,liters=?,origin=?,cargo_is_customer=?,charge_on_waybill=?,
               usd_rate=?,note=? WHERE id=?""", args + (c.gi("id"),))
+        save_extra_fields(c.gi("id"), c.form)
         calc.apply_costs(c.gi("id"))
         recalc_many(old_inv, inv_id)
         return msg_ok(c, "/items/%d" % c.gi("id"), "تانکر ویرایش و هزینه‌ها بازمحاسبه شد.")
@@ -1852,6 +2071,7 @@ def h_item_save(c):
                 VALUES(""" + ",".join("?" * 21) + ")", args + (c.user["id"],))
     if not c.gf("liters"):
         ex("UPDATE items SET liters=? WHERE id=?", (c.gf("product_weight"), nid))
+    save_extra_fields(nid, c.form)
     calc.apply_costs(nid)
     recalc_many(inv_id)
     return msg_ok(c, "/items/%d" % nid, "تانکر ثبت شد.")
@@ -1878,6 +2098,8 @@ def h_item_view(c, iid):
                esc(it["waybill_no"] or "—"),
                ('<a href="/invoices/%d">%s</a>' % (inv["id"], esc(inv["number"])) if inv else "بدون فاکتور"),
                esc(it["origin"] or "—")))
+    extras_line = extra_fields_line(it["id"])
+    info = info + extras_line
     kpis = '<div class="kpis">' + "".join(
         '<div class="k"><span>%s</span><b>%s</b></div>' % (k, v) for k, v in [
             ("وزن بارنامه (کیلو)", money(it["waybill_weight"])),
@@ -3123,14 +3345,22 @@ ITEM_ORDER = ["date", "waybill_no", "driver_name", "driver_phone", "plate", "pro
               "waybill_weight", "product_weight", "port", "cargo_owner", "invoice", "origin"]
 
 
+def import_field_map():
+    """نگاشت نام فیلدهای کاتالوگ مشخصات تانکر → شناسه فیلد."""
+    return {norm_key(d["name"]): d["id"] for d in item_field_defs(active_only=False)}
+
+
 def detect_roles(header):
-    """برای هر ستون مشخص می‌کند فیلد مشخصات تانکر است یا ستون هزینه."""
+    """برای هر ستون مشخص می‌کند فیلد مشخصات تانکر است، فیلد کاتالوگ یا ستون هزینه."""
     cmap = import_cost_map()
+    fmap = import_field_map()
     roles = []
     for h in header:
         nk = norm_key(h)
         if nk in ITEM_HDR_ALIASES:
             roles.append(("f", ITEM_HDR_ALIASES[nk]))
+        elif nk in fmap:
+            roles.append(("v", fmap[nk]))
         elif nk in cmap:
             roles.append(("c", cmap[nk]))
         else:
@@ -3169,6 +3399,8 @@ def h_items_import(c):
             'می‌شوند، پس ترتیب ستون‌ها مهم نیست. ستون‌ها: <b>' + "، ".join(esc(x) for x in CSV_COLS) +
             '</b> و بعد از آن هر تعداد ستون هزینه (در قالب اکسل، ' + str(n_cost) +
             ' ستون هزینه آماده است؛ ستون‌هایی که آخرشان «(محصول‌کننده)» دارد به سمت محصول‌کننده می‌رود).</p>'
+            '<p class="mut">ستون‌های «کاتالوگ مشخصات تانکر» (مثل پلیت ترانشیپ) هم اگر با همان نام در '
+            'سربرگ باشند شناسایی و در مشخصات تانکر ثبت می‌شوند.</p>'
             '<p class="mut">هزینه‌های خالی = محاسبه خودکار سیستم. اگر «شماره_بارنامه» از قبل موجود باشد، '
             'همان تانکر <b>به‌روزرسانی</b> می‌شود (تانکر تکراری ساخته نمی‌شود).</p>'
             '<div class="actions"><a class="btn gray" href="/items/template.xlsx">دانلود قالب اکسل (با هزینه‌ها)</a>'
@@ -3187,9 +3419,11 @@ def h_items_import(c):
 
 
 def template_cols():
-    cols = list(CSV_COLS) + [name for name, _, _ in cost_columns()]
+    extras = [d["name"] for d in item_field_defs()]
+    cols = list(CSV_COLS) + extras + [name for name, _, _ in cost_columns()]
     sample = ["1405/03/11", "10225", "علی رضا", "0799252525", "42AB253", "گاز مایع",
-              "25000", "25050", "تورغندی", "شرکت محمدی", "", "کابل"] + ["" for _ in cols[12:]]
+              "25000", "25050", "تورغندی", "شرکت محمدی", "", "کابل"] + \
+             ["" for _ in extras] + ["" for _ in cost_columns()]
     return cols, sample
 
 
@@ -3228,7 +3462,7 @@ def h_items_import_post(c):
     for row in data:
         if not row or not any(str(x).strip() for x in row):
             continue
-        vals, cells = {}, []
+        vals, cells, fvals = {}, [], {}
         for i, role in enumerate(roles):
             if not role or i >= len(row):
                 continue
@@ -3237,12 +3471,14 @@ def h_items_import_post(c):
                 continue
             if role[0] == "f":
                 vals[role[1]] = txt
+            elif role[0] == "v":
+                fvals[role[1]] = txt
             else:
                 try:
                     cells.append((role[1][0], role[1][1], float(txt.replace(",", "").replace("٬", ""))))
                 except ValueError:
                     pass
-        if not vals and not cells:
+        if not vals and not cells and not fvals:
             continue
         try:
             date = J.fmt(J.parse(vals.get("date", "")))
@@ -3292,6 +3528,15 @@ def h_items_import_post(c):
                 if not cells:
                     calc.apply_costs(iid)      # هزینه‌های خودکار
                 n_new += 1
+            for fid, fval in fvals.items():
+                cur = q("SELECT id FROM item_field_values WHERE item_id=? AND field_id=?",
+                        (iid, fid), one=True)
+                if cur:
+                    ex("UPDATE item_field_values SET value=? WHERE id=?", (fval, cur["id"]))
+                else:
+                    ex("INSERT INTO item_field_values(item_id,field_id,value) VALUES(?,?,?)",
+                       (iid, fid, fval))
+                n_cells += 1
             for ct, side, num in cells:
                 set_cost_cell(iid, ct, side, num)
                 n_cells += 1
@@ -3303,8 +3548,8 @@ def h_items_import_post(c):
             n_err += 1
     for inv_id in n_inv:
         calc.recalc_invoice(inv_id)
-    return msg_ok(c, "/items", "%d تانکر پردازش شد (%d جدید، %d به‌روزرسانی) و %d خانه هزینه ثبت شد؛ %d سطر خطا داشت."
-                  % (n_ok, n_new, n_upd, n_cells, n_err))
+    return msg_ok(c, "/items", "%d تانکر پردازش شد (%d جدید، %d به‌روزرسانی) و %d خانه هزینه/مشخصات ثبت شد؛ "
+                             "%d سطر خطا داشت." % (n_ok, n_new, n_upd, n_cells, n_err))
 
 
 # ---------------- تنظیمات فاکتور و سربرگ ----------------
@@ -3524,8 +3769,10 @@ def h_template_xlsx(c):
     if r:
         return r
     cols, sample = template_cols()
+    n_extra = len(item_field_defs())
     widths = [13, 12, 16, 14, 12, 14, 13, 13, 14, 18, 18, 14] + \
-             [max(11, min(26, len(n) + 4)) for n in cols[12:]]
+             [max(13, 16) for _ in range(n_extra)] + \
+             [max(11, min(26, len(n) + 4)) for n in cols[12 + n_extra:]]
     data = xlsx_bytes(cols, sample, widths=widths, title="تانکرها و هزینه‌ها")
     return ("raw", ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data,
                     "attachment; filename=items-template.xlsx"))
@@ -4088,6 +4335,11 @@ ROUTES = [
     ("GET", r"^/ports/edit/(\d+)$", h_port_edit), ("POST", r"^/ports/save$", h_port_save),
     ("GET", r"^/licenses/new$", h_license_new), ("GET", r"^/licenses/edit/(\d+)$", h_license_edit),
     ("POST", r"^/licenses/save$", h_license_save),
+    ("GET", r"^/items/fields$", h_item_fields), ("GET", r"^/items/fields/new$", h_item_field_new),
+    ("GET", r"^/items/fields/edit/(\d+)$", h_item_field_edit),
+    ("POST", r"^/items/fields/save$", h_item_field_save),
+    ("POST", r"^/items/fields/delete$", h_item_field_delete),
+    ("POST", r"^/items/fields/toggle$", h_item_field_toggle),
     ("GET", r"^/cost-types$", h_cost_types), ("GET", r"^/cost-types/new$", h_cost_type_new),
     ("GET", r"^/cost-types/edit/(\d+)$", h_cost_type_edit), ("POST", r"^/cost-types/save$", h_cost_type_save),
     ("GET", r"^/users$", h_users), ("GET", r"^/users/new$", h_user_new),

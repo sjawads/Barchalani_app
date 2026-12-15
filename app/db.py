@@ -237,6 +237,26 @@ CREATE TABLE IF NOT EXISTS audit_log(
 );
 
 CREATE INDEX IF NOT EXISTS ix_items_invoice ON items(invoice_id);
+CREATE TABLE IF NOT EXISTS item_field_defs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  ftype TEXT NOT NULL DEFAULT 'text',        -- text | num | date | select | check
+  options TEXT DEFAULT '',                   -- برای نوع انتخابی: گزینه‌ها با ویرگول
+  unit TEXT DEFAULT '',
+  required INTEGER NOT NULL DEFAULT 0,
+  show_in_list INTEGER NOT NULL DEFAULT 1,
+  sort INTEGER NOT NULL DEFAULT 100,
+  active INTEGER NOT NULL DEFAULT 1,
+  note TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS item_field_values(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id INTEGER NOT NULL,
+  field_id INTEGER NOT NULL,
+  value TEXT DEFAULT '',
+  UNIQUE(item_id, field_id)
+);
 CREATE INDEX IF NOT EXISTS ix_costs_item ON item_costs(item_id);
 CREATE INDEX IF NOT EXISTS ix_journal_date ON journal(date);
 """
@@ -283,12 +303,24 @@ MIGRATIONS = [
 ]
 
 
+ITEM_FIELD_SEEDS = [
+    # name, ftype, unit, sort, show_in_list, note
+    ("پلیت ترانشیپ", "text", "", 20, 1, "پلیت موتر ترانشیپ‌شده"),
+]
+
+
 def migrate(con):
-    """ستون‌های جدید را به دیتابیس‌های قدیمی اضافه می‌کند."""
+    """ستون‌ها/جدول‌های جدید را به دیتابیس‌های قدیمی اضافه می‌کند."""
     for table, col, decl in MIGRATIONS:
         cols = [r[1] for r in con.execute("PRAGMA table_info(%s)" % table)]
         if cols and col not in cols:
             con.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, col, decl))
+    # کاتالوگ مشخصات تانکر: فیلدهای پیش‌فرضی که در نسخه‌های قدیمی نبودند
+    for name, ftype, unit, sort, in_list, note in ITEM_FIELD_SEEDS:
+        con.execute("""INSERT INTO item_field_defs(name,ftype,unit,sort,show_in_list,active,note)
+                       SELECT ?,?,?,?,?,1,?
+                       WHERE NOT EXISTS(SELECT 1 FROM item_field_defs WHERE name=?)""",
+                    (name, ftype, unit, sort, in_list, note, name))
 
 
 def init_db():
