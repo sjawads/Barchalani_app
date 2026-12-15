@@ -161,6 +161,40 @@ label{display:block;font-size:12.2px;font-weight:500;color:#475569;margin-bottom
 @media print{.ss-pop{display:none!important}.ss-btn{display:none!important}
   .ss-native{position:static!important;opacity:1!important;height:auto!important;
     pointer-events:auto!important;border:1px solid #cbd5e1!important;padding:8px 10px!important}}
+
+/* ---------- مسیر راهنما (breadcrumb) ---------- */
+.crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:7px;font-size:12px;color:#64748b;margin:0 0 10px}
+.crumbs a{color:var(--acc);text-decoration:none;font-weight:600}
+.crumbs a:hover{text-decoration:underline}
+.crumbs .sep{color:#cbd5e1}
+.crumbs .cur{color:#1e293b;font-weight:700}
+.crumbs .back{margin-inline-start:auto;border:1px solid #cbd5e1;border-radius:8px;padding:3px 10px;
+  color:#475569;font-weight:600;background:#fff}
+.crumbs .back:hover{border-color:var(--acc);color:var(--acc);text-decoration:none}
+.pin{border:1px dashed #99d3cd;background:#f2fbfa;border-radius:9px;padding:7px 10px;font-size:13px;
+  color:#0f172a;font-weight:600}
+/* ---------- جدول هزینهٔ فشرده ---------- */
+.costgrid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:820px){.costgrid{grid-template-columns:1fr}}
+.costbox{border:1px solid #e2e8f0;border-radius:10px;overflow:hidden}
+.costbox h3{margin:0;padding:7px 10px;font-size:12.5px;background:#f0fdfa;color:#0f766e;
+  border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between}
+.costbox h3 span{font-weight:600;color:#0d6b7a;font-variant-numeric:tabular-nums}
+table.dense{width:100%;border-collapse:collapse}
+table.dense th{font-size:10.5px;color:#64748b;font-weight:600;text-align:right;padding:4px 8px;
+  background:#f8fafc;border-bottom:1px solid #eef2f6}
+table.dense td{padding:2px 6px;border-bottom:1px solid #f1f5f9;font-size:12px}
+table.dense tr:last-child td{border-bottom:0}
+table.dense td.n{text-align:left;width:104px}
+table.dense td.n input{width:100%;padding:4px 6px;font-size:12px;border-radius:7px;text-align:left;
+  direction:ltr;font-variant-numeric:tabular-nums}
+table.dense tfoot td{padding:6px 8px;background:#f8fafc;font-weight:700;font-size:12px;color:#0f766e}
+.kpis{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
+.kpis .k{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:6px 11px;min-width:120px}
+.kpis .k span{display:block;font-size:10.5px;color:#64748b}
+.kpis .k b{font-size:14px;color:#0f172a}
+.savebar{position:sticky;bottom:0;z-index:6;background:#fff;border-top:1px solid #e2e8f0;
+  padding:9px 10px;display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 """
 
 NAV = [
@@ -413,8 +447,39 @@ APP_JS = r"""
     if (e.key === 'Escape' && active) closeAll();
   });
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-  else init();
+  function fmt(n) {
+    return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  }
+
+  function liveSums() {
+    Array.prototype.forEach.call(document.querySelectorAll('.costbox'), function (box) {
+      var out = box.querySelector('[data-live]');
+      var inputs = box.querySelectorAll('input[name]');
+      if (!out || !inputs.length) return;
+      function run() {
+        var a = 0, u = 0, k = 0;
+        Array.prototype.forEach.call(inputs, function (inp) {
+          var v = parseFloat((inp.value || '').replace(/,/g, ''));
+          if (isNaN(v)) v = 0;
+          var n = inp.getAttribute('name') || '';
+          if (n.indexOf('afn_') === 0) a += v;
+          else if (n.indexOf('usd_') === 0) u += v;
+          else if (n.indexOf('kg_') === 0) k += v;
+        });
+        var parts = [];
+        if (Math.abs(a) > 0.0001) parts.push(fmt(a) + ' افغانی');
+        if (Math.abs(u) > 0.0001) parts.push(fmt(u) + ' دالر');
+        if (Math.abs(k) > 0.0001) parts.push(fmt(k) + ' کیلو');
+        out.textContent = 'جمع: ' + (parts.length ? parts.join(' | ') : '0');
+      }
+      box.addEventListener('input', run);
+      run();
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function () { init(); liveSums(); });
+  } else { init(); liveSums(); }
 })();
 """
 
@@ -522,7 +587,7 @@ def static_file(rel):
         return ctype, f.read()
 
 
-def layout(user, title, body, active=None, msg=None, err=None, p=False):
+def layout(user, title, body, active=None, msg=None, err=None, p=False, crumbs=None):
     if user:
         links = "".join(
             '<a href="%s" style="%s">%s</a>' % (u, "font-weight:700;text-decoration:underline" if u == active else "", esc(t))
@@ -532,6 +597,17 @@ def layout(user, title, body, active=None, msg=None, err=None, p=False):
                % (links, esc(user["full_name"]), esc(ROLE_LABEL.get(user["role"], user["role"]))))
     else:
         bar = '<header><div class="brand">حسابداری بارچالانی</div></header>'
+    if crumbs:
+        parts = []
+        for i, (label, url) in enumerate(crumbs):
+            last = (i == len(crumbs) - 1)
+            if last or not url:
+                parts.append('<span class="cur">%s</span>' % esc(label))
+            else:
+                parts.append('<a href="%s">%s</a>' % (esc(url), esc(label)))
+                parts.append('<span class="sep">›</span>')
+        body = ('<nav class="crumbs">%s<a class="back" href="#" onclick="history.back();return false">'
+                '→ بازگشت</a></nav>' % "".join(parts)) + body
     msgs = ""
     if err:
         msgs += '<div class="err">%s</div>' % esc(err)
@@ -683,6 +759,25 @@ def need(u, action):
 
 def msg_ok(c, url, text):
     return ("redirect", url + ("&" if "?" in url else "?") + "msg=" + urllib.parse.quote(text))
+
+
+def recalc_many(*invoice_ids):
+    """جمع چند فاکتور را از نو می‌سازد (وقتی تانکر جابه‌جا، ویرایش یا حذف می‌شود)."""
+    done = set()
+    for i in invoice_ids:
+        try:
+            i = int(i or 0)
+        except (TypeError, ValueError):
+            continue
+        if i and i not in done:
+            done.add(i)
+            calc.recalc_invoice(i)
+
+
+def item_invoice(iid):
+    """شماره فاکتور فعلی یک تانکر (یا None)."""
+    r = q("SELECT invoice_id FROM items WHERE id=?", (iid,), one=True)
+    return r["invoice_id"] if r else None
 
 
 # ---------------- ورود / خروج ----------------
@@ -1262,7 +1357,10 @@ def h_invoices(c):
                ("usd", "دالری", "num"), ("phys", "جنسی (کیلو)", "num"), ("tr", "", "", True)])
         + ('<div class="actions"><a class="btn" href="/invoices/new">فاکتور جدید</a>'
            '<a class="btn gray" href="/invoices/import">ورود گروهی از اکسل</a>'
-           '<a class="btn gray" href="/invoices/template.xlsx">قالب اکسل فاکتورها</a></div>'
+           '<a class="btn gray" href="/invoices/template.xlsx">قالب اکسل فاکتورها</a>'
+           '<a class="btn gray" href="/invoices/recalc-all" '
+           'onclick="return confirm(\'جمع همه فاکتورها از روی تانکرها و مصارف از نو ساخته می‌شود. ادامه؟\')">'
+           'بازمحاسبه جمع همه فاکتورها</a></div>'
            if can(u, "invoice") else ""))
     return ("html", layout(u, "فاکتورها", body, "/invoices", c.query.get("msg")))
 
@@ -1289,8 +1387,11 @@ def invoice_form(inv=None):
 
 def h_invoice_new(c):
     r = need(c.user, "invoice")
-    return r or ("html", layout(c.user, "فاکتور جدید", '<h1>فاکتور جدید</h1><div class="card">%s</div>'
-                                % invoice_form(), "/invoices"))
+    if r:
+        return r
+    crumbs = [("فاکتورها", "/invoices"), ("فاکتور جدید", None)]
+    return ("html", layout(c.user, "فاکتور جدید", '<h1>فاکتور جدید</h1><div class="card">%s</div>'
+                           % invoice_form(), "/invoices", crumbs=crumbs))
 
 
 def h_invoice_edit(c, iid):
@@ -1298,8 +1399,9 @@ def h_invoice_edit(c, iid):
     if r:
         return r
     inv = dict(q("SELECT * FROM invoices WHERE id=?", (int(iid),), one=True))
+    crumbs = [("فاکتورها", "/invoices"), (inv["number"], "/invoices/%d" % int(iid)), ("ویرایش", None)]
     return ("html", layout(c.user, "ویرایش فاکتور", '<h1>ویرایش فاکتور %s</h1><div class="card">%s</div>'
-                           % (esc(inv["number"]), invoice_form(inv)), "/invoices"))
+                           % (esc(inv["number"]), invoice_form(inv)), "/invoices", crumbs=crumbs))
 
 
 def h_invoice_save(c):
@@ -1314,9 +1416,15 @@ def h_invoice_save(c):
         return ("html", layout(c.user, "خطا", '<div class="err">قرارداد الزامی است.</div>'))
     prod = c.gi("producer_account_id") or None
     if c.gi("id"):
+        old = q("SELECT contract_id, producer_account_id FROM invoices WHERE id=?", (c.gi("id"),), one=True)
         ex("UPDATE invoices SET date=?,number=?,contract_id=?,producer_account_id=?,tranship=?,note=? WHERE id=?",
            (d, c.g("number") or q("SELECT number FROM invoices WHERE id=?", (c.gi("id"),), one=True)["number"],
             cid, prod, 1 if c.g("tranship") else 0, c.g("note"), c.gi("id")))
+        changed = old and (old["contract_id"] != cid or old["producer_account_id"] != prod)
+        if changed:
+            # قرارداد یا محصول‌کننده عوض شده: هزینه همه تانکرهای این فاکتور از نو ساخته شود
+            for it in q("SELECT id FROM items WHERE invoice_id=?", (c.gi("id"),)):
+                calc.apply_costs(it["id"])
         calc.recalc_invoice(c.gi("id"))
         return msg_ok(c, "/invoices/%d" % c.gi("id"), "فاکتور ویرایش شد.")
     number = c.g("number").strip() or calc.next_invoice_number(d)
@@ -1330,6 +1438,18 @@ def h_invoice_save(c):
                (nid, prod, int(iid)))
             calc.apply_costs(int(iid))
     return msg_ok(c, "/invoices/%d" % nid, "فاکتور ساخته شد.")
+
+
+def h_invoices_recalc(c):
+    """جمع همه فاکتورها را از روی تانکرها و مصارف دوباره می‌سازد (ابزار ترمیم)."""
+    r = need(c.user, "invoice")
+    if r:
+        return r
+    n = 0
+    for inv in q("SELECT id FROM invoices ORDER BY id"):
+        calc.recalc_invoice(inv["id"])
+        n += 1
+    return msg_ok(c, "/invoices", "جمع %d فاکتور بازمحاسبه شد." % n)
 
 
 def h_invoice_view(c, iid):
@@ -1412,7 +1532,8 @@ def h_invoice_view(c, iid):
     body = ('<h1>فاکتور %s</h1>%s%s%s<div class="card"><h2>تانکرها</h2>%s</div>%s%s%s'
             % (esc(inv["number"]), info, head, acts, tbl, exp, trans,
                '<p class="mut">%s</p>' % esc(inv["note"] or "")))
-    return ("html", layout(u, inv["number"], body, "/invoices", c.query.get("msg")))
+    crumbs = [("فاکتورها", "/invoices"), (inv["number"], None)]
+    return ("html", layout(u, inv["number"], body, "/invoices", c.query.get("msg"), crumbs=crumbs))
 
 
 def prod_name(pid):
@@ -1519,11 +1640,25 @@ def h_items(c):
 def item_form(it=None, invoice_id=None):
     it = it or {}
     inv_id = it.get("invoice_id") or invoice_id or ""
+    inv_row = q("SELECT * FROM invoices WHERE id=?", (int(inv_id),), one=True) if inv_id else None
+    # اگر از داخل یک فاکتور ثبت می‌شود، فاکتور/مشتری/محصول‌کننده دوباره پرسیده نمی‌شود
+    pin_invoice = bool(inv_row) and not it.get("id")
     inv_opts = [("", "— بدون فاکتور (ثبت از مرز) —")] + [
         (r["id"], "%s — %s" % (r["number"], acc_name(r["producer_account_id"]) or "بدون محصول‌کننده"))
         for r in q("SELECT * FROM invoices ORDER BY id DESC LIMIT 200")]
-    return frm("/items/save", [
-        sel("invoice_id", "فاکتور", inv_opts, inv_id, hint="ثبت‌کننده مرز می‌تواند خالی بگذارد؛ بعداً به فاکتور منتقل می‌شود."),
+    fields = []
+    if pin_invoice:
+        con = q("SELECT * FROM contracts WHERE id=?", (inv_row["contract_id"],), one=True) if inv_row["contract_id"] else None
+        fields.append('<div class="f"><label>فاکتور</label>'
+                      '<div class="pin">%s — %s</div>'
+                      '<input type="hidden" name="invoice_id" value="%d">'
+                      '<div class="mut">قرارداد: %s — مشتری و محصول‌کننده از همین فاکتور گرفته می‌شود.</div></div>'
+                      % (esc(inv_row["number"]), esc(acc_name(inv_row["producer_account_id"]) or "بدون محصول‌کننده"),
+                         inv_row["id"], esc(con["name"] if con else "—")))
+    else:
+        fields.append(sel("invoice_id", "فاکتور", inv_opts, inv_id,
+                          hint="ثبت‌کننده مرز می‌تواند خالی بگذارد؛ بعداً به فاکتور منتقل می‌شود."))
+    fields += [
         datef("date", "تاریخ", it.get("date") and J.parse(it["date"])),
         txt("inquiry_no", "شماره استعلام", it.get("inquiry_no", "")),
         txt("waybill_no", "شماره بارنامه", it.get("waybill_no", "")),
@@ -1536,10 +1671,15 @@ def item_form(it=None, invoice_id=None):
             it.get("port_id"), True),
         sel("license_id", "جواز محصولی", [("", "—")] + [(r["id"], r["name"]) for r in q("SELECT * FROM licenses")],
             it.get("license_id")),
-        sel("cargo_owner_id", "مالک بار (مشتری)", [("", "—")] + account_options(["customer"]),
-            it.get("cargo_owner_id")),
-        sel("producer_account_id", "محصول‌کننده", [("", "—")] + account_options(["producer"]),
-            it.get("producer_account_id")),
+    ]
+    if not inv_row:
+        fields += [
+            sel("cargo_owner_id", "مالک بار (مشتری)", [("", "—")] + account_options(["customer"]),
+                it.get("cargo_owner_id")),
+            sel("producer_account_id", "محصول‌کننده", [("", "—")] + account_options(["producer"]),
+                it.get("producer_account_id")),
+        ]
+    fields += [
         num("waybill_weight", "وزن بارنامه (کیلو)", it.get("waybill_weight", 0), True),
         num("product_weight", "وزن محصولی (کیلو)", it.get("product_weight", 0), True,
             hint="۲۵۰۰۰ کیلو = ۲۵.۰۰۰ تن"),
@@ -1552,13 +1692,21 @@ def item_form(it=None, invoice_id=None):
         chk("charge_on_waybill", "همه هزینه‌ها روی وزن بارنامه محاسبه شود",
             bool(it.get("charge_on_waybill", 0))),
         txt("note", "شرح", it.get("note", "")),
-    ], hidden={"id": it.get("id", "")})
+    ]
+    return frm("/items/save", fields, hidden={"id": it.get("id", "")})
 
 
 def h_item_new(c):
     r = need(c.user, "item")
-    return r or ("html", layout(c.user, "ثبت تانکر", '<h1>ثبت تانکر</h1><div class="card">%s</div>'
-                                % item_form(invoice_id=c.query.get("invoice_id")), "/items"))
+    if r:
+        return r
+    inv = q("SELECT * FROM invoices WHERE id=?", (c.gi("invoice_id"),), one=True) if c.query.get("invoice_id") else None
+    crumbs = [("تانکرها", "/items")]
+    if inv:
+        crumbs += [("فاکتورها", "/invoices"), (inv["number"], "/invoices/%d" % inv["id"])]
+    crumbs.append(("ثبت تانکر", None))
+    return ("html", layout(c.user, "ثبت تانکر", '<h1>ثبت تانکر</h1><div class="card">%s</div>'
+                           % item_form(invoice_id=c.query.get("invoice_id")), "/items", crumbs=crumbs))
 
 
 def h_item_edit(c, iid):
@@ -1566,8 +1714,10 @@ def h_item_edit(c, iid):
     if r:
         return r
     it = dict(q("SELECT * FROM items WHERE id=?", (int(iid),), one=True))
+    crumbs = [("تانکرها", "/items"), (it.get("waybill_no") or str(iid), "/items/%d" % int(iid)),
+              ("ویرایش", None)]
     return ("html", layout(c.user, "ویرایش تانکر", '<h1>ویرایش تانکر</h1><div class="card">%s</div>'
-                           % item_form(it), "/items"))
+                           % item_form(it), "/items", crumbs=crumbs))
 
 
 def h_item_save(c):
@@ -1579,20 +1729,28 @@ def h_item_save(c):
         return lock_error(c, d, "/items")
     inv_id = c.gi("invoice_id") or None
     prod = c.gi("producer_account_id") or None
-    if inv_id and not prod:
-        row = q("SELECT producer_account_id FROM invoices WHERE id=?", (inv_id,), one=True)
-        prod = row["producer_account_id"] if row else None
+    cargo = c.gi("cargo_owner_id") or None
+    if inv_id:
+        # محصول‌کننده و مشتری از فاکتور گرفته می‌شود (نه از فرم)
+        row = q("SELECT producer_account_id, contract_id FROM invoices WHERE id=?", (inv_id,), one=True)
+        if row:
+            prod = prod or row["producer_account_id"]
+            if not cargo and row["contract_id"]:
+                con = q("SELECT party_account_id FROM contracts WHERE id=?", (row["contract_id"],), one=True)
+                cargo = con["party_account_id"] if con else None
     args = (inv_id, d, c.g("inquiry_no"), c.g("waybill_no"), c.g("driver_name"), c.g("driver_phone"),
             c.g("plate"), c.gi("product_id") or None, c.gi("port_id") or None, c.gi("license_id") or None,
-            c.gi("cargo_owner_id") or None, prod, c.gf("waybill_weight"), c.gf("product_weight"),
+            cargo, prod, c.gf("waybill_weight"), c.gf("product_weight"),
             c.gf("liters"), c.g("origin"), 1 if c.g("cargo_is_customer") else 0,
             1 if c.g("charge_on_waybill") else 0, c.gf("usd_rate"), c.g("note"))
     if c.gi("id"):
+        old_inv = item_invoice(c.gi("id"))
         ex("""UPDATE items SET invoice_id=?,date=?,inquiry_no=?,waybill_no=?,driver_name=?,driver_phone=?,
               plate=?,product_id=?,port_id=?,license_id=?,cargo_owner_id=?,producer_account_id=?,
               waybill_weight=?,product_weight=?,liters=?,origin=?,cargo_is_customer=?,charge_on_waybill=?,
               usd_rate=?,note=? WHERE id=?""", args + (c.gi("id"),))
         calc.apply_costs(c.gi("id"))
+        recalc_many(old_inv, inv_id)
         return msg_ok(c, "/items/%d" % c.gi("id"), "تانکر ویرایش و هزینه‌ها بازمحاسبه شد.")
     nid = ex("""INSERT INTO items(invoice_id,date,inquiry_no,waybill_no,driver_name,driver_phone,plate,
                 product_id,port_id,license_id,cargo_owner_id,producer_account_id,waybill_weight,
@@ -1601,6 +1759,7 @@ def h_item_save(c):
     if not c.gf("liters"):
         ex("UPDATE items SET liters=? WHERE id=?", (c.gf("product_weight"), nid))
     calc.apply_costs(nid)
+    recalc_many(inv_id)
     return msg_ok(c, "/items/%d" % nid, "تانکر ثبت شد.")
 
 
@@ -1614,71 +1773,92 @@ def h_item_view(c, iid):
     if u["role"] == "producer" and u["account_id"] and it["producer_account_id"] != u["account_id"]:
         return ("html", layout(u, "دسترسی", '<div class="err">این تانکر مربوط شما نیست.</div>'))
     t = calc.item_totals(it["id"])
+    inv = q("SELECT * FROM invoices WHERE id=?", (it["invoice_id"],), one=True) if it["invoice_id"] else None
+    crumbs = [("تانکرها", "/items")]
+    if inv:
+        crumbs += [("فاکتورها", "/invoices"), (inv["number"], "/invoices/%d" % inv["id"])]
+    crumbs.append((it["waybill_no"] or str(it["id"]), None))
+
     info = ('<p class="mut">تاریخ %s | راننده %s | ترانزیت %s | بارنامه %s | فاکتور %s | مبدا %s</p>'
             % (esc(it["date"]), esc(it["driver_name"] or "—"), esc(it["plate"] or "—"),
-               esc(it["waybill_no"] or "—"), esc(q("SELECT number FROM invoices WHERE id=?",
-                                                    (it["invoice_id"],), one=True)["number"] if it["invoice_id"] else "بدون فاکتور"),
+               esc(it["waybill_no"] or "—"),
+               ('<a href="/invoices/%d">%s</a>' % (inv["id"], esc(inv["number"])) if inv else "بدون فاکتور"),
                esc(it["origin"] or "—")))
-    kpis = ('<div class="grid"><div class="kpi"><span class="mut">وزن بارنامه</span><b>%s</b></div>'
-            '<div class="kpi"><span class="mut">وزن محصولی</span><b>%s</b></div>'
-            '<div class="kpi"><span class="mut">لیتراژ</span><b>%s</b></div>'
-            '<div class="kpi"><span class="mut">مبنای محاسبه</span><b style="font-size:14px">%s</b></div>'
-            '<div class="kpi"><span class="mut">هزینه مشتری (افغانی)</span><b>%s</b></div>'
-            '<div class="kpi"><span class="mut">بدهی جنسی</span><b>%s کیلو</b></div></div>'
-            % (money(it["waybill_weight"]), money(it["product_weight"]), money(it["liters"]),
-               "وزن بارنامه" if it["charge_on_waybill"] else "وزن محصولی",
-               money(t["afn_customer"]), money(t["phys_kg"])))
+    kpis = '<div class="kpis">' + "".join(
+        '<div class="k"><span>%s</span><b>%s</b></div>' % (k, v) for k, v in [
+            ("وزن بارنامه (کیلو)", money(it["waybill_weight"])),
+            ("وزن محصولی (کیلو)", money(it["product_weight"])),
+            ("لیتراژ", money(it["liters"])),
+            ("مبنای هزینه", "وزن بارنامه" if it["charge_on_waybill"] else "وزن محصولی"),
+            ("هزینه مشتری (افغانی)", money(t["afn_customer"])),
+            ("هزینه مشتری (دالری)", money(t["usd_customer"])),
+            ("هزینه محصول‌کننده (افغانی)", money(t["afn_producer"])),
+            ("بدهی جنسی", "%s کیلو" % money(t["phys_kg"])),
+        ]) + "</div>"
+
     costs = q("""SELECT ic.*, ct.name, ct.currency, ct.is_auto FROM item_costs ic
                  JOIN cost_types ct ON ct.id=ic.cost_type_id WHERE ic.item_id=? ORDER BY ct.sort, ic.id""",
               (it["id"],))
     can_edit = can(u, "cost")
-    def cost_table(side, title):
-        rows = [r for r in costs if r["side"] == side]
-        if not rows:
-            return '<p class="mut">ردیفی نیست.</p>'
-        out = ['<div class="scroll"><table><thead><tr><th>هزینه</th><th>افغانی</th><th>دالری</th>'
-               '<th>کیلو (جنسی)</th><th>وضعیت</th></tr></thead><tbody>']
-        for r in rows:
-            if can_edit:
-                out.append('<tr><td>%s</td>'
-                           '<td><input class="num" name="afn_%d" value="%s" style="width:120px"></td>'
-                           '<td><input class="num" name="usd_%d" value="%s" style="width:100px"></td>'
-                           '<td><input class="num" name="kg_%d" value="%s" style="width:100px"></td>'
-                           '<td>%s</td></tr>'
-                           % (esc(r["name"]), r["id"], r["amount_afn"], r["id"], r["amount_usd"],
-                              r["id"], r["qty_kg"],
-                              "<span class='pill r'>دستی</span>" if r["manual"] else "<span class='pill'>خودکار</span>"))
-            else:
-                out.append('<tr><td>%s</td><td class="num">%s</td><td class="num">%s</td>'
-                           '<td class="num">%s</td><td>%s</td></tr>'
-                           % (esc(r["name"]), money(r["amount_afn"]), money(r["amount_usd"]),
-                              money(r["qty_kg"]),
-                              "<span class='pill r'>دستی</span>" if r["manual"] else "<span class='pill'>خودکار</span>"))
-        tot_afn = sum(r["amount_afn"] for r in rows)
-        tot_usd = sum(r["amount_usd"] for r in rows)
-        tot_kg = sum(r["qty_kg"] for r in rows)
-        out.append('</tbody><tfoot><tr><td>مجموع %s</td><td class="num">%s</td><td class="num">%s</td>'
-                   '<td class="num">%s</td><td></td></tr></tfoot></table></div>'
-                   % (title, money(tot_afn), money(tot_usd), money(tot_kg)))
-        return "".join(out)
+    unit_of = {"AFN": "افغانی", "USD": "دالر", "KG": "کیلو"}
 
-    if can_edit:
-        tbl = ('<form method="post" action="/items/costs/save">'
-               '<input type="hidden" name="item_id" value="%d">'
-               '<h2>هزینه‌های سمت مشتری</h2>%s<h2>هزینه‌های سمت محصول‌کننده</h2>%s'
-               '<div class="actions"><button class="btn">ذخیره هزینه‌ها</button>'
-               '<a class="btn gray" href="/items/%d/recalc">بازمحاسبه خودکار</a>'
-               '<a class="btn gray" href="/items/edit/%d">ویرایش مشخصات تانکر</a>'
-               '<a class="btn gray" href="/items/%d/producer/zero">صفر کردن سمت محصول‌کننده</a>'
-               '<a class="btn gray" href="/items/%d/producer/copy">کپی هزینه‌های مشتری به محصول‌کننده</a>'
-               '</div></form>'
-               % (it["id"], cost_table("customer", "مشتری"), cost_table("producer", "محصول‌کننده"),
-                  it["id"], it["id"], it["id"], it["id"]))
+    def cost_box(side, title):
+        rows = [r for r in costs if r["side"] == side]
+        tot_afn = sum(float(r["amount_afn"] or 0) for r in rows)
+        tot_usd = sum(float(r["amount_usd"] or 0) for r in rows)
+        tot_kg = sum(float(r["qty_kg"] or 0) for r in rows)
+        parts = []
+        for v, uu in ((tot_afn, "افغانی"), (tot_usd, "دالر"), (tot_kg, "کیلو")):
+            if abs(v) > 0.0001:
+                parts.append("%s %s" % (money(v), uu))
+        sumtxt = "جمع: " + " | ".join(parts) if parts else "جمع: ۰"
+        if not rows:
+            return ('<div class="costbox"><h3>%s <span data-live>%s</span></h3>'
+                    '<p class="mut" style="padding:9px;margin:0">ردیفی نیست.</p></div>' % (esc(title), sumtxt))
+        trs = []
+        for r in rows:
+            cur = (r["currency"] or "AFN").upper()
+            cur = cur if cur in ("AFN", "USD", "KG") else "AFN"
+            val = {"AFN": r["amount_afn"], "USD": r["amount_usd"], "KG": r["qty_kg"]}[cur]
+            pill = "<span class='pill r'>دستی</span>" if r["manual"] else "<span class='pill'>خودکار</span>"
+            if can_edit:
+                field = {"AFN": "afn_%d", "USD": "usd_%d", "KG": "kg_%d"}[cur] % r["id"]
+                cell = ('<input class="num" inputmode="decimal" autocomplete="off" name="%s" value="%s">'
+                        % (field, ("%g" % round(float(val or 0), 3))))
+            else:
+                cell = '<b>%s</b>' % money(val)
+            trs.append('<tr><td>%s <span class="mut" style="font-size:10px">%s</span></td>'
+                       '<td class="n">%s</td><td style="width:52px">%s</td></tr>'
+                       % (esc(r["name"]), unit_of[cur], cell, pill))
+        return ('<div class="costbox"><h3>%s <span data-live>%s</span></h3>'
+                '<table class="dense"><thead><tr><th>هزینه</th><th style="text-align:left">مبلغ</th>'
+                '<th>وضعیت</th></tr></thead><tbody>%s</tbody></table></div>'
+                % (esc(title), sumtxt, "".join(trs)))
+
+    grid = ('<div class="costgrid">%s%s</div>'
+            % (cost_box("customer", "سمت مشتری"), cost_box("producer", "سمت محصول‌کننده")))
+
+    if inv:
+        back = ('<a class="btn gray" href="/invoices/%d">بازگشت به فاکتور %s</a>'
+                '<a class="btn" href="/items/new?invoice_id=%d">ثبت تانکر بعدی در این فاکتور</a>'
+                % (inv["id"], esc(inv["number"]), inv["id"]))
     else:
-        tbl = ('<div class="card"><h2>هزینه‌های سمت مشتری</h2>%s<h2>هزینه‌های سمت محصول‌کننده</h2>%s</div>'
-               % (cost_table("customer", "مشتری"), cost_table("producer", "محصول‌کننده")))
-    body = '<h1>تانکر %s</h1>%s%s<div class="card">%s</div>' % (esc(it["waybill_no"] or it["id"]), info, kpis, tbl)
-    return ("html", layout(u, "تانکر", body, "/items", c.query.get("msg")))
+        back = '<a class="btn gray" href="/items">بازگشت به تانکرها</a>'
+    if can_edit:
+        tbl = ('<div class="card"><form method="post" action="/items/costs/save">'
+               '<input type="hidden" name="item_id" value="%d">%s'
+               '<div class="savebar"><button class="btn">ذخیره هزینه‌ها</button>'
+               '%s<a class="btn gray" href="/items/%d/recalc" title="مقادیر دستی حفظ می‌شود">بازمحاسبه خودکار</a>'
+               '<a class="btn gray" href="/items/edit/%d">ویرایش مشخصات تانکر</a>'
+               '<a class="btn gray" href="/items/%d/producer/copy">کپی هزینه مشتری به محصول‌کننده</a>'
+               '<a class="btn gray" href="/items/%d/producer/zero">صفر کردن سمت محصول‌کننده</a>'
+               '</div></form></div>'
+               % (it["id"], grid, back, it["id"], it["id"], it["id"], it["id"]))
+    else:
+        tbl = '<div class="card">%s<div class="actions">%s</div></div>' % (grid, back)
+    body = ('<h1>تانکر %s</h1>%s%s%s'
+            % (esc(it["waybill_no"] or it["id"]), info, kpis, tbl))
+    return ("html", layout(u, "تانکر", body, "/items", c.query.get("msg"), crumbs=crumbs))
 
 
 def h_item_costs_save(c):
@@ -1686,15 +1866,34 @@ def h_item_costs_save(c):
     if r:
         return r
     iid = c.gi("item_id")
-    for k, v in c.form.items():
-        if k.startswith("afn_"):
-            cid = int(k[4:])
-            afn = c.gf(k)
-            usd = c.gf("usd_%d" % cid)
-            kg = c.gf("kg_%d" % cid)
-            ex("UPDATE item_costs SET amount_afn=?,amount_usd=?,qty_kg=?,manual=1 WHERE id=?",
-               (afn, usd, kg, cid))
-    calc.recalc_invoice(q("SELECT invoice_id FROM items WHERE id=?", (iid,), one=True)["invoice_id"])
+    row = q("SELECT invoice_id FROM items WHERE id=?", (iid,), one=True)
+    ids = set()
+    for k in list(c.form.keys()):
+        for pre in ("afn_", "usd_", "kg_"):
+            if k.startswith(pre) and k[len(pre):].isdigit():
+                ids.add(int(k[len(pre):]))
+    for cid in ids:
+        cur = q("SELECT * FROM item_costs WHERE id=?", (cid,), one=True)
+        if not cur or cur["item_id"] != iid:
+            continue
+        afn, usd, kg = float(cur["amount_afn"] or 0), float(cur["amount_usd"] or 0), float(cur["qty_kg"] or 0)
+        touched = False
+        for pre, val in (("afn_", afn), ("usd_", usd), ("kg_", kg)):
+            key = "%s%d" % (pre, cid)
+            if key in c.form:
+                new = c.gf(key)
+                if abs(new - val) > 0.0001:
+                    touched = True
+                if pre == "afn_":
+                    afn = new
+                elif pre == "usd_":
+                    usd = new
+                else:
+                    kg = new
+        manual = 1 if (touched or cur["manual"]) else 0
+        ex("UPDATE item_costs SET amount_afn=?,amount_usd=?,qty_kg=?,manual=? WHERE id=?",
+           (afn, usd, kg, manual, cid))
+    calc.recalc_invoice(row["invoice_id"] if row else None)
     return msg_ok(c, "/items/%d" % iid, "هزینه‌ها ذخیره شد.")
 
 
@@ -1702,9 +1901,14 @@ def h_item_recalc(c, iid):
     r = need(c.user, "cost")
     if r:
         return r
-    ex("DELETE FROM item_costs WHERE item_id=?", (int(iid),))
-    calc.apply_costs(int(iid))
-    return msg_ok(c, "/items/%s" % iid, "همه هزینه‌ها از نو محاسبه شد.")
+    iid = int(iid)
+    if c.g("all"):
+        ex("DELETE FROM item_costs WHERE item_id=?", (iid,))
+        calc.apply_costs(iid)
+        return msg_ok(c, "/items/%s" % iid, "همه هزینه‌ها از صفر محاسبه شد.")
+    # فقط ردیف‌های خودکار از نو ساخته می‌شوند؛ مقادیر دستی (مثل محصولی) حفظ می‌شود
+    calc.apply_costs(iid)
+    return msg_ok(c, "/items/%s" % iid, "ردیف‌های خودکار از نو محاسبه شد (مقادیر دستی حفظ شد).")
 
 
 def h_items_bulk(c):
@@ -1715,16 +1919,26 @@ def h_items_bulk(c):
     if not ids:
         return msg_ok(c, "/items", "هیچ تانکری انتخاب نشده بود.")
     action = c.g("action")
+    target = c.gi("target") or None
+    done = 0
     for iid in ids:
+        old_inv = item_invoice(iid)
         if action == "delete" and can(u, "delete"):
             ex("DELETE FROM item_costs WHERE item_id=?", (iid,))
             ex("DELETE FROM items WHERE id=?", (iid,))
+            recalc_many(old_inv)
         elif action == "move":
-            ex("UPDATE items SET invoice_id=? WHERE id=?", (c.gi("target") or None, iid))
+            ex("UPDATE items SET invoice_id=? WHERE id=?", (target, iid))
             calc.apply_costs(iid)
+            recalc_many(old_inv, target)
+            done += 1
         elif action == "free":
             ex("UPDATE items SET invoice_id=NULL WHERE id=?", (iid,))
             calc.apply_costs(iid)
+            recalc_many(old_inv)
+            done += 1
+        else:
+            done += 1
     return msg_ok(c, "/items", "عملیات روی %d تانکر انجام شد." % len(ids))
 
 
@@ -3507,6 +3721,7 @@ ROUTES = [
     ("POST", r"^/invoices/expense/save$", h_invoice_expense_save),
     ("POST", r"^/invoices/expense/delete$", h_invoice_expense_delete),
     ("POST", r"^/invoices/tranship/save$", h_tranship_save),
+    ("GET", r"^/invoices/recalc-all$", h_invoices_recalc),
     ("GET", r"^/invoices/(\d+)$", h_invoice_view),
     ("GET", r"^/items$", h_items), ("GET", r"^/items/new$", h_item_new),
     ("GET", r"^/items/import$", h_items_import), ("POST", r"^/items/import$", h_items_import_post),
@@ -3590,8 +3805,8 @@ class App(BaseHTTPRequestHandler):
                     else:
                         form[k] = v.decode("utf-8", "replace")
             else:
-                form = {k: v[0] for k, v in urllib.parse.parse_qs(
-                    body.decode("utf-8", "replace"), keep_blank_values=True).items()}
+                _pv = urllib.parse.parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True)
+                form = {k: (v[0] if len(v) == 1 else ",".join(v)) for k, v in _pv.items()}
         user = self.session_user()
         if method == "GET" and path.startswith("/static/"):
             got = static_file(path[len("/static/"):])
