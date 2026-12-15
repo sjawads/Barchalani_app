@@ -167,6 +167,29 @@ def main():
     check("قرارداد دارای فاکتور به‌عنوان مرجع شناخته می‌شود",
           any("فاکتور" in lbl for lbl, _ in server.contract_refs(q("SELECT contract_id c FROM invoices LIMIT 1", one=True)["c"])))
 
+    print("۱۰) تبدیل به دالر به نرخ روز")
+    cid = q("SELECT contract_id c FROM invoices WHERE id=?", (inv,), one=True)["c"]
+    ex("UPDATE contracts SET calc_type='convert_usd' WHERE id=?", (cid,))
+    calc.apply_costs(iid)
+    rc = q("""SELECT COALESCE(SUM(amount_afn),0) a, COALESCE(SUM(amount_usd),0) u
+             FROM item_costs WHERE item_id=? AND side='customer'""", (iid,), one=True)
+    rp = q("""SELECT COALESCE(SUM(amount_afn),0) a FROM item_costs
+              WHERE item_id=? AND side='producer'""", (iid,), one=True)
+    check("سمت مشتری در حالت «تبدیل به دالر» کاملاً دالری می‌شود (افغانی صفر)",
+          rc["a"] == 0 and rc["u"] > 0, dict(rc))
+    check("سمت محصول‌کننده در حالت «تبدیل به دالر» افغانی می‌ماند", rp["a"] > 0, dict(rp))
+    ex("UPDATE contracts SET calc_type='by_cost' WHERE id=?", (cid,))
+    calc.apply_costs(iid)
+    check("برگشت به حالت «بر اساس کاتالوگ» کار می‌کند",
+          q("""SELECT COALESCE(SUM(amount_afn),0) a FROM item_costs
+               WHERE item_id=? AND side='customer'""", (iid,), one=True)["a"] > 0)
+
+    print("۱۱) فاکتور باز/بسته")
+    check("ستون closed برای فاکتورها وجود دارد",
+          "closed" in [r[1] for r in __import__("sqlite3").connect(db.DB_PATH).execute("PRAGMA table_info(invoices)")])
+    check("قاعده پیش‌فرض: فاکتور باز است",
+          q("SELECT closed FROM invoices WHERE id=?", (inv,), one=True)["closed"] == 0)
+
     print()
     if fails:
         print("ناموفق: %d تست" % len(fails))

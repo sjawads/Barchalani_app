@@ -307,6 +307,8 @@ def check_pw(pw, stored):
 
 MIGRATIONS = [
     ("contracts", "physical_in_per_ton", "INTEGER NOT NULL DEFAULT 1"),
+    ("invoices", "closed", "INTEGER NOT NULL DEFAULT 0"),
+    ("item_field_defs", "print_inv", "INTEGER NOT NULL DEFAULT 1"),
 ]
 
 

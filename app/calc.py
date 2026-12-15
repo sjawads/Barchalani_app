@@ -99,9 +99,10 @@ def compute_rows(item):
 
     # حالت «تبدیل به دالر به نرخ روز»: همان مبلغ افغانی به دالر تبدیل و
     # مبلغ افغانی صفر می‌شود تا مشتری فقط یک‌بار (دالری) بدهکار شود.
+    # فقط سمت مشتری دالری می‌شود؛ سمت محصول‌کننده به افغانی می‌ماند.
     if ct == "convert_usd" and rate:
         for r in rows:
-            if r["currency"] == "AFN" and r["amount_afn"]:
+            if r["currency"] == "AFN" and r["side"] == "customer" and r["amount_afn"]:
                 r["amount_usd"] = round(r["amount_afn"] / rate, 2)
                 r["amount_afn"] = 0.0
     return rows
@@ -123,6 +124,12 @@ def apply_costs(item_id):
            (item_id, r["cost_type_id"], r["side"], r["amount_afn"], r["amount_usd"], r["qty_kg"]))
     # انواع «دستی» (مثل محصولی) فرمول ندارند؛ ردیف صفر با manual=1 ساخته می‌شود تا
     # در صفحه تانکر قابل ورود باشد و با بازمحاسبه بعدی پاک نشود.
+    # قرارداد «تبدیل به دالر»: هر مبلغ افغانی باقی‌مانده در سمت مشتری (مثل ردیف دستی محصولی)
+    # با نرخ ارز همان تانکر به دالر تبدیل می‌شود تا مشتری فقط دالری بدهکار باشد.
+    product, port, contract, rate = ctx_for_item(item)
+    if contract and contract["calc_type"] == "convert_usd" and rate:
+        ex("""UPDATE item_costs SET amount_usd=ROUND(amount_afn/?, 2), amount_afn=0
+              WHERE item_id=? AND side='customer' AND amount_afn<>0""", (rate, item_id))
     for t in q("SELECT id, side FROM cost_types WHERE active=1 AND rule='manual'"):
         sides = ["customer", "producer"] if t["side"] == "both" else [t["side"]]
         for sd in sides:
