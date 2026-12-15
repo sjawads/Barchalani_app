@@ -198,6 +198,19 @@ table.dense tfoot td{padding:6px 8px;background:#f8fafc;font-weight:700;font-siz
 
 .toolbar{margin:0 0 12px;padding:8px 10px;background:#fff;border:1px solid #e2e8f0;border-radius:11px;gap:6px}
 .toolbar .btn{box-shadow:none}
+
+.note-box{border:1px solid #e2e8f0;background:#fff;border-radius:10px;padding:8px 11px;margin:0 0 10px;font-size:12.5px}
+.note-box summary{cursor:pointer;color:#334155;list-style:none}
+.note-box summary::-webkit-details-marker{display:none}
+.note-box summary .lnk{color:var(--acc);margin-inline-start:9px;font-size:11.5px;font-weight:600}
+.note-box summary:hover .lnk{text-decoration:underline}
+.note-box textarea{width:100%;margin-top:8px;font-size:13px;border:1px solid #cbd5e1;border-radius:9px;padding:8px 10px}
+
+.tabs .tabsep{width:1px;height:20px;background:#dbe3ea;align-self:center;margin:0 8px}
+.tabs a.flt{padding:5px 12px;font-size:12px;color:#475569;background:#fff;border:1px solid #dbe3ea}
+.tabs a.flt.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+td form{display:inline-block;margin:0}
+td form .btn{vertical-align:middle}
 """
 
 NAV = [
@@ -958,21 +971,81 @@ def h_accounts(c):
     r = need(c.user, "masters") if c.user["role"] != "observer" else None
     if r:
         return r
+    show_all = bool(c.query.get("all"))
     rows = []
-    for a in q("SELECT * FROM accounts ORDER BY type,name"):
+    sel_closed = "" if show_all else " WHERE closed=0"
+    for a in q("SELECT * FROM accounts" + sel_closed + " ORDER BY type,name"):
         bal = q("""SELECT COALESCE(SUM(CASE WHEN debit_account_id=? THEN amount_afn ELSE 0 END),0)
                    - COALESCE(SUM(CASE WHEN credit_account_id=? THEN amount_afn ELSE 0 END),0) b
                    FROM journal""", (a["id"], a["id"]), one=True)["b"]
         rows.append(dict(name=esc(a["name"]), type=ACC_TYPE.get(a["type"], a["type"]),
                          closed="<span class='pill r'>بسته</span>" if a["closed"] else "<span class='pill g'>باز</span>",
                          bal='<span class="num">%s</span>' % money(bal),
-                         act='<a class="btn sm gray" href="/accounts/edit/%d">ویرایش</a>' % a["id"]))
+                         act=('<a class="btn sm gray" href="/accounts/edit/%d">ویرایش</a> ' % a["id"]
+                              + ('<form method="post" action="/accounts/open" style="display:inline">'
+                                 '<input type="hidden" name="id" value="%d">'
+                                 '<button class="btn sm gray">بازکردن</button></form>' % a["id"]
+                                 if a["closed"] else "")
+                              + ('<form method="post" action="/accounts/delete" style="display:inline" '
+                                 'onsubmit="return confirm(\'این حساب حذف شود؟ اگر جایی استفاده شده باشد، '
+                                 'حذف انجام نمی‌شود.\')"><input type="hidden" name="id" value="%d">'
+                                 '<button class="btn sm red">حذف</button></form>' % a["id"]))))
     body = ('<h1>حساب‌ها / طرف‌حساب‌ها</h1><div class="tabs"><a class="on" href="/accounts">حساب‌ها</a>'
-            '<a href="/contracts">قراردادها</a></div>'
+            '<a href="/contracts">قراردادها</a><span class="tabsep"></span>'
+            '<a class="flt %s" href="/accounts">فقط باز</a>'
+            '<a class="flt %s" href="/accounts?all=1">همه (با بسته‌شده‌ها)</a></div>'
+            % ("on" if not show_all else "", "on" if show_all else "")
             + rows_to_table(rows, [("name", "نام حساب"), ("type", "نوع"), ("bal", "مانده (افغانی)", "", True),
-                                   ("closed", "وضعیت", "", True), ("act", "", "", True)])
+                                   ("closed", "وضعیت", "", True), ("act", "", "", True)],
+                            empty="حسابی یافت نشد.")
             + ('<div class="actions"><a class="btn" href="/accounts/new">حساب جدید</a></div>'))
     return ("html", layout(c.user, "حساب‌ها", body, "/accounts", c.query.get("msg")))
+
+
+def account_refs(aid):
+    """جاهایی که به این حساب ارجاع داده‌اند (برای جلوگیری از حذف)."""
+    checks = [
+        ("سند روزنامه", "SELECT COUNT(*) c FROM journal WHERE debit_account_id=? OR credit_account_id=?", (aid, aid)),
+        ("فاکتور (محصول‌کننده)", "SELECT COUNT(*) c FROM invoices WHERE producer_account_id=?", (aid,)),
+        ("تانکر (محصول‌کننده/مالک بار)", "SELECT COUNT(*) c FROM items WHERE producer_account_id=? OR cargo_owner_id=?", (aid, aid)),
+        ("قرارداد", "SELECT COUNT(*) c FROM contracts WHERE party_account_id=?", (aid,)),
+        ("رسید تیل", "SELECT COUNT(*) c FROM oil_receipts WHERE debit_account_id=? OR credit_account_id=?", (aid, aid)),
+        ("کاربر", "SELECT COUNT(*) c FROM users WHERE account_id=?", (aid,)),
+    ]
+    out = []
+    for label, sql, args in checks:
+        n = q(sql, args, one=True)["c"]
+        if n:
+            out.append((label, n))
+    return out
+
+
+def h_account_delete(c):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    aid = c.gi("id")
+    a = q("SELECT * FROM accounts WHERE id=?", (aid,), one=True)
+    if not a:
+        return msg_ok(c, "/accounts", "حساب پیدا نشد.")
+    refs = account_refs(aid)
+    if refs:
+        txt = "، ".join("%s (%d)" % (lb, n) for lb, n in refs)
+        return ("html", layout(c.user, "حذف امکان ندارد",
+                               '<div class="err">این حساب در %s استفاده شده و حذف نمی‌شود؛ '
+                               'به‌جای حذف، آن را «بسته» کنید تا در فهرست‌ها و منوها دیده نشود.</div>'
+                               '<div class="actions"><a class="btn gray" href="/accounts">بازگشت به حساب‌ها</a>'
+                               '<a class="btn" href="/accounts/edit/%d">بستن حساب</a></div>' % (esc(txt), aid)))
+    ex("DELETE FROM accounts WHERE id=?", (aid,))
+    return msg_ok(c, "/accounts", "حساب حذف شد.")
+
+
+def h_account_open(c):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    ex("UPDATE accounts SET closed=0 WHERE id=?", (c.gi("id"),))
+    return msg_ok(c, "/accounts?all=1", "حساب باز شد.")
 
 
 def account_form(a=None):
@@ -1359,7 +1432,7 @@ def h_invoices(c):
                ("kg", "وزن (کیلو)", "num"), ("afn", "هزینه مشتری افغانی", "num"),
                ("usd", "دالری", "num"), ("phys", "جنسی (کیلو)", "num"), ("tr", "", "", True)])
         + ('<div class="actions"><a class="btn" href="/invoices/new">فاکتور جدید</a>'
-           '<a class="btn gray" href="/invoices/import">ورود گروهی از اکسل</a>'
+           
            '<a class="btn gray" href="/invoices/template.xlsx">قالب اکسل فاکتورها</a>'
            '<a class="btn gray" href="/invoices/recalc-all" '
            'onclick="return confirm(\'جمع همه فاکتورها از روی تانکرها و مصارف از نو ساخته می‌شود. ادامه؟\')">'
@@ -1443,6 +1516,15 @@ def h_invoice_save(c):
     return msg_ok(c, "/invoices/%d" % nid, "فاکتور ساخته شد.")
 
 
+def h_invoice_note_save(c):
+    r = need(c.user, "invoice")
+    if r:
+        return r
+    iid = c.gi("id")
+    ex("UPDATE invoices SET note=? WHERE id=?", (c.g("note").strip(), iid))
+    return msg_ok(c, "/invoices/%d" % iid, "شرح فاکتور ذخیره شد.")
+
+
 def h_invoices_recalc(c):
     """جمع همه فاکتورها را از روی تانکرها و مصارف دوباره می‌سازد (ابزار ترمیم)."""
     r = need(c.user, "invoice")
@@ -1492,6 +1574,16 @@ def h_invoice_view(c, iid):
             % (esc(inv["date"]), esc(contract_name(inv["contract_id"])),
                esc(acc_name(inv["producer_account_id"])),
                "| <span class='pill y'>ترانشیپ دارد</span>" if inv["tranship"] else ""))
+    if can(u, "invoice"):
+        note_box = ('<details class="note-box"><summary><span class="mut">شرح فاکتور:</span> %s'
+                    '<span class="lnk">ویرایش</span></summary>'
+                    '<form method="post" action="/invoices/note/save">'
+                    '<input type="hidden" name="id" value="%d">'
+                    '<textarea name="note" rows="2" placeholder="توضیح یا شرح این فاکتور…">%s</textarea>'
+                    '<div class="actions"><button class="btn sm">ذخیره شرح</button></div></form></details>'
+                    % (esc(inv["note"] or "— ثبت نشده —"), inv["id"], esc(inv["note"] or "")))
+    else:
+        note_box = ('<p class="mut">شرح فاکتور: %s</p>' % esc(inv["note"] or "—"))
     exp_rows = [dict(d=esc(e["date"] or ""), t=esc(cost_name(e["cost_type_id"])),
                      side="مشتری" if e["side"] == "customer" else "محصول‌کننده",
                      afn=money(e["amount_afn"]), usd=money(e["amount_usd"]), note=esc(e["note"] or ""),
@@ -1532,9 +1624,8 @@ def h_invoice_view(c, iid):
                 '<a class="btn gray" href="/invoices/edit/%d">ویرایش فاکتور</a>'
                 '<a class="btn gray" href="/journal/new?invoice_id=%d">ثبت دریافتی برای این فاکتور</a></div>'
                 % (inv["id"], inv["id"], inv["id"], inv["id"]))
-    body = ('<h1>فاکتور %s</h1>%s%s%s<div class="card"><h2>تانکرها</h2>%s</div>%s%s%s'
-            % (esc(inv["number"]), info, head, acts, tbl, exp, trans,
-               '<p class="mut">%s</p>' % esc(inv["note"] or "")))
+    body = ('<h1>فاکتور %s</h1>%s%s%s%s<div class="card"><h2>تانکرها</h2>%s</div>%s%s'
+            % (esc(inv["number"]), info, note_box, head, acts, tbl, exp, trans))
     crumbs = [("فاکتورها", "/invoices"), (inv["number"], None)]
     return ("html", layout(u, inv["number"], body, "/invoices", c.query.get("msg"), crumbs=crumbs))
 
@@ -1632,9 +1723,9 @@ def h_items(c):
             % ("on" if not c.query.get("free") else "", "on" if c.query.get("free") else "")
             + tbl + bulk
             + ('<div class="actions"><a class="btn" href="/items/new">ثبت تانکر</a>'
-               '<a class="btn gray" href="/items/import">ورود گروهی تانکرها</a>'
+               '<a class="btn gray" href="/items/import">ورود گروهی از اکسل (مشخصات + هزینه‌ها)</a>'
                '<a class="btn gray" href="/items/template.csv">دانلود قالب تانکرها</a></div>' if can(u, "item") else "")
-            + ('<div class="actions"><a class="btn gray" href="/items/costs/import">ورود گروهی هزینه‌ها از اکسل</a>'
+            + ('<div class="actions"><a class="btn gray" href="/items/costs/import">ورود گروهی هزینه‌ها (تنها هزینه)</a>'
                '<a class="btn gray" href="/items/costs/template.csv">دانلود قالب هزینه‌ها</a></div>'
                if can(u, "cost") else ""))
     return ("html", layout(u, "تانکرها", body, "/items", c.query.get("msg")))
@@ -1848,26 +1939,29 @@ def h_item_view(c, iid):
     else:
         back = '<a class="btn gray" href="/items">بازگشت به تانکرها</a>'
     if can_edit:
-        tbl = ('<div class="card"><form method="post" action="/items/costs/save">'
+        tbl = ('<div class="card"><form id="costform" method="post" action="/items/costs/action">'
                '<input type="hidden" name="item_id" value="%d">%s'
-               '<div class="savebar"><button class="btn">ذخیره هزینه‌ها</button>'
+               '<div class="savebar"><button class="btn" name="action" value="save">ذخیره هزینه‌ها</button>'
                '<span class="mut" style="font-size:12px">جمع‌ها با ذخیره، در فاکتور هم به‌روز می‌شود.</span>'
                '</div></form></div>' % (it["id"], grid))
     else:
         tbl = '<div class="card">%s</div>' % grid
     # کلیدهای عملیات، بالای فرم و زیر مجموع‌ها
     if can_edit:
+        ACT = "/items/costs/action"
         tools = ('<div class="actions toolbar">%s'
                  '<a class="btn gray sm" href="/items/%d/recalc" title="مقادیر دستی حفظ می‌شود">بازمحاسبه خودکار</a>'
                  '<a class="btn gray sm" href="/items/edit/%d">ویرایش مشخصات تانکر</a>'
-                 '<a class="btn gray sm" href="/items/%d/producer/copy">کپی هزینه مشتری به محصول‌کننده</a>'
-                 '<a class="btn red sm" href="/items/%d/customer/zero" '
-                 'onclick="return confirm(\'همه اقلام سمت مشتری صفر می‌شود. مطمئن هستید؟\')">'
-                 'صفر کردن سمت مشتری</a>'
-                 '<a class="btn red sm" href="/items/%d/producer/zero" '
-                 'onclick="return confirm(\'همه اقلام سمت محصول‌کننده صفر می‌شود. مطمئن هستید؟\')">'
-                 'صفر کردن سمت محصول‌کننده</a></div>'
-                 % (back, it["id"], it["id"], it["id"], it["id"], it["id"]))
+                 '<button type="submit" form="costform" formaction="%s" name="action" value="copy" '
+                 'class="btn gray sm" title="مقادیر فعلی جدول (حتی ذخیره‌نشده) کپی می‌شود">'
+                 'کپی هزینه مشتری به محصول‌کننده</button>'
+                 '<button type="submit" form="costform" formaction="%s" name="action" value="zero_customer" '
+                 'class="btn red sm" onclick="return confirm(\'همه اقلام سمت مشتری صفر می‌شود. مطمئن هستید؟\')">'
+                 'صفر کردن سمت مشتری</button>'
+                 '<button type="submit" form="costform" formaction="%s" name="action" value="zero_producer" '
+                 'class="btn red sm" onclick="return confirm(\'همه اقلام سمت محصول‌کننده صفر می‌شود. مطمئن هستید؟\')">'
+                 'صفر کردن سمت محصول‌کننده</button></div>'
+                 % (back, it["id"], it["id"], ACT, ACT, ACT))
     else:
         tools = '<div class="actions">%s</div>' % back
     body = ('<h1>تانکر %s</h1>%s%s%s%s'
@@ -1875,12 +1969,8 @@ def h_item_view(c, iid):
     return ("html", layout(u, "تانکر", body, "/items", c.query.get("msg"), crumbs=crumbs))
 
 
-def h_item_costs_save(c):
-    r = need(c.user, "cost")
-    if r:
-        return r
-    iid = c.gi("item_id")
-    row = q("SELECT invoice_id FROM items WHERE id=?", (iid,), one=True)
+def save_cost_inputs(c, iid):
+    """مقادیر فرم هزینه‌ها را ذخیره می‌کند (بدون بازمحاسبه فاکتور)."""
     ids = set()
     for k in list(c.form.keys()):
         for pre in ("afn_", "usd_", "kg_"):
@@ -1907,8 +1997,60 @@ def h_item_costs_save(c):
         manual = 1 if (touched or cur["manual"]) else 0
         ex("UPDATE item_costs SET amount_afn=?,amount_usd=?,qty_kg=?,manual=? WHERE id=?",
            (afn, usd, kg, manual, cid))
+
+
+def do_zero_side(iid, side):
+    ex("UPDATE item_costs SET amount_afn=0, amount_usd=0, qty_kg=0, manual=1 "
+       "WHERE item_id=? AND side=?", (iid, side))
+
+
+def do_producer_copy(iid):
+    """هزینه‌های مشتری به سمت محصول‌کننده کپی می‌شود (مقادیر فعلی جدول)."""
+    for row in q("SELECT * FROM item_costs WHERE item_id=? AND side='customer'", (iid,)):
+        p = q("SELECT * FROM item_costs WHERE item_id=? AND cost_type_id=? AND side='producer'",
+              (iid, row["cost_type_id"]), one=True)
+        if p:
+            ex("UPDATE item_costs SET amount_afn=?, amount_usd=?, qty_kg=?, manual=1 WHERE id=?",
+               (row["amount_afn"], row["amount_usd"], row["qty_kg"], p["id"]))
+        else:
+            ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual)
+                  VALUES(?,?,'producer',?,?,?,1)""",
+               (iid, row["cost_type_id"], row["amount_afn"], row["amount_usd"], row["qty_kg"]))
+
+
+def h_item_costs_save(c):
+    r = need(c.user, "cost")
+    if r:
+        return r
+    iid = c.gi("item_id")
+    save_cost_inputs(c, iid)
+    row = q("SELECT invoice_id FROM items WHERE id=?", (iid,), one=True)
     calc.recalc_invoice(row["invoice_id"] if row else None)
     return msg_ok(c, "/items/%d" % iid, "هزینه‌ها ذخیره شد.")
+
+
+def h_item_costs_action(c):
+    """ذخیره + اجرای یک عملیات (کپی/صفر کردن) روی همان مقادیری که در فرم است."""
+    r = need(c.user, "cost")
+    if r:
+        return r
+    iid = c.gi("item_id")
+    act = c.g("action") or "save"
+    save_cost_inputs(c, iid)
+    if act == "copy":
+        do_producer_copy(iid)
+        msg = "هزینه‌های مشتری (شامل تغییرات ذخیره‌نشده) به سمت محصول‌کننده کپی شد."
+    elif act == "zero_customer":
+        do_zero_side(iid, "customer")
+        msg = "همه اقلام سمت مشتری صفر شد."
+    elif act == "zero_producer":
+        do_zero_side(iid, "producer")
+        msg = "همه اقلام سمت محصول‌کننده صفر شد."
+    else:
+        msg = "هزینه‌ها ذخیره شد."
+    row = q("SELECT invoice_id FROM items WHERE id=?", (iid,), one=True)
+    calc.recalc_invoice(row["invoice_id"] if row else None)
+    return msg_ok(c, "/items/%d" % iid, msg)
 
 
 def h_item_recalc(c, iid):
@@ -1965,17 +2107,29 @@ def h_contracts(c):
         g = guard_read(u, "masters", "قراردادها")
         if g:
             return g
+    show_all = bool(c.query.get("all"))
     rows = []
-    for r in q("SELECT * FROM contracts ORDER BY id DESC"):
+    for r in q("SELECT * FROM contracts" + ("" if show_all else " WHERE closed=0") + " ORDER BY id DESC"):
         bal = contract_balance(r["id"])
         rows.append(dict(name='<a href="/reports/contract?contract_id=%d">%s</a>' % (r["id"], esc(r["name"])),
                          party=esc(acc_name(r["party_account_id"])),
                          ct=esc(CALC_TYPES.get(r["calc_type"], r["calc_type"])),
                          afn=money(bal["afn"]), usd=money(bal["usd"]),
                          st="<span class='pill r'>بسته</span>" if r["closed"] else "<span class='pill g'>باز</span>",
-                         act='<a class="btn sm gray" href="/contracts/edit/%d">ویرایش</a>' % r["id"]))
+                         act=('<a class="btn sm gray" href="/contracts/edit/%d">ویرایش</a> ' % r["id"]
+                              + ('<form method="post" action="/contracts/open" style="display:inline">'
+                                 '<input type="hidden" name="id" value="%d">'
+                                 '<button class="btn sm gray">بازکردن</button></form>' % r["id"]
+                                 if r["closed"] else "")
+                              + ('<form method="post" action="/contracts/delete" style="display:inline" '
+                                 'onsubmit="return confirm(\'این قرارداد حذف شود؟ اگر فاکتور یا سندی داشته باشد، '
+                                 'حذف انجام نمی‌شود.\')"><input type="hidden" name="id" value="%d">'
+                                 '<button class="btn sm red">حذف</button></form>' % r["id"]))))
     body = ('<h1>قراردادها</h1><div class="tabs"><a href="/accounts">حساب‌ها</a>'
-            '<a class="on" href="/contracts">قراردادها</a></div>'
+            '<a class="on" href="/contracts">قراردادها</a>'
+            '<span class="tabsep"></span><a class="flt %s" href="/contracts">فقط باز</a>'
+            '<a class="flt %s" href="/contracts?all=1">همه (با بسته‌شده‌ها)</a></div>'
+            % ("on" if not show_all else "", "on" if show_all else "")
             + rows_to_table(rows, [("name", "نام قرارداد", "", True), ("party", "طرف قرارداد"), ("ct", "نوع محاسبه"),
                                    ("afn", "مانده افغانی", "num"), ("usd", "مانده دالری", "num"),
                                    ("st", "وضعیت", "", True), ("act", "", "", True)])
@@ -1993,6 +2147,48 @@ def contract_balance(cid):
     pay = q("""SELECT COALESCE(SUM(amount_afn),0) afn, COALESCE(SUM(amount_usd),0) usd FROM journal
                WHERE contract_id=? AND credit_account_id=?""", (cid, con["party_account_id"]), one=True)
     return {"afn": inv["afn"] - pay["afn"], "usd": inv["usd"] - pay["usd"]}
+
+
+def contract_refs(cid):
+    checks = [
+        ("فاکتور", "SELECT COUNT(*) c FROM invoices WHERE contract_id=?", (cid,)),
+        ("سند روزنامه", "SELECT COUNT(*) c FROM journal WHERE contract_id=?", (cid,)),
+        ("رسید تیل", "SELECT COUNT(*) c FROM oil_receipts WHERE contract_id=?", (cid,)),
+    ]
+    out = []
+    for label, sql, args in checks:
+        n = q(sql, args, one=True)["c"]
+        if n:
+            out.append((label, n))
+    return out
+
+
+def h_contract_delete(c):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    cid = c.gi("id")
+    ct = q("SELECT * FROM contracts WHERE id=?", (cid,), one=True)
+    if not ct:
+        return msg_ok(c, "/contracts", "قرارداد پیدا نشد.")
+    refs = contract_refs(cid)
+    if refs:
+        txt = "، ".join("%s (%d)" % (lb, n) for lb, n in refs)
+        return ("html", layout(c.user, "حذف امکان ندارد",
+                               '<div class="err">این قرارداد در %s استفاده شده و حذف نمی‌شود؛ '
+                               'به‌جای حذف، آن را «ببندید» تا در فهرست‌ها دیده نشود.</div>'
+                               '<div class="actions"><a class="btn gray" href="/contracts">بازگشت به قراردادها</a>'
+                               '<a class="btn" href="/contracts/edit/%d">بستن قرارداد</a></div>' % (esc(txt), cid)))
+    ex("DELETE FROM contracts WHERE id=?", (cid,))
+    return msg_ok(c, "/contracts", "قرارداد حذف شد.")
+
+
+def h_contract_open(c):
+    r = need(c.user, "masters")
+    if r:
+        return r
+    ex("UPDATE contracts SET closed=0 WHERE id=?", (c.gi("id"),))
+    return msg_ok(c, "/contracts?all=1", "قرارداد باز شد.")
 
 
 def contract_form(ct=None):
@@ -2871,16 +3067,111 @@ def c_num(v):
     return float(t)
 
 
+ITEM_HDR_ALIASES = {
+    "تاریخ": "date", "date": "date", "تاریخ بار": "date",
+    "شماره بارنامه": "waybill_no", "شماره بارنامه": "waybill_no", "بارنامه": "waybill_no",
+    "شماره بارنامه تانکر": "waybill_no", "waybill_no": "waybill_no",
+    "راننده": "driver_name", "نام راننده": "driver_name", "driver": "driver_name",
+    "شماره تماس": "driver_phone", "تماس": "driver_phone", "تلیفون": "driver_phone",
+    "phone": "driver_phone",
+    "ترانزیت": "plate", "پلاک": "plate", "نمبر پلیت": "plate", "plate": "plate",
+    "نوع بار": "product", "محصول": "product", "product": "product",
+    "وزن بارنامه": "waybill_weight", "waybill_weight": "waybill_weight",
+    "وزن محصولی": "product_weight", "product_weight": "product_weight",
+    "بندر": "port", "port": "port",
+    "مالک بار": "cargo_owner", "مالک": "cargo_owner", "cargo_owner": "cargo_owner",
+    "فاکتور": "invoice", "شماره فاکتور": "invoice", "invoice": "invoice",
+    "مبدا": "origin", "origin": "origin",
+    "لیتر": "liters", "liters": "liters",
+    "یادداشت": "note", "ملاحظات": "note", "note": "note",
+}
+
+
+def norm_key(x):
+    """نام ستون را برای تطبیق یکسان می‌کند (فاصله/نیم‌فاصله/کشیده/حروف عربی)."""
+    x = str(x or "")
+    for ch in ("\u200c", "\u200f", "\u200e", "_", "-", ":", "(", ")"):
+        x = x.replace(ch, " ")
+    x = x.replace("ي", "ی").replace("ك", "ک").replace("ۀ", "ه").replace("ة", "ه")
+    return " ".join(x.split())
+
+
+def fnum(x, default=0.0):
+    t = str(x or "").replace(",", "").replace("٬", "").replace(" ", "").strip()
+    t = t.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))
+    try:
+        return float(t)
+    except ValueError:
+        return default
+
+
+def import_cost_map():
+    """نگاشت نام‌های ستون هزینه (مشتری/محصول‌کننده) → (نوع هزینه، سمت)."""
+    m = {}
+    for name, ct, side in cost_columns():
+        m[norm_key(name)] = (ct, side)
+        base = norm_key(ct["name"])
+        if side == "producer":
+            for suf in ("محصول‌کننده", "سمت محصول‌کننده", "محصول کننده"):
+                m[base + " " + norm_key(suf)] = (ct, side)
+        else:
+            m[base] = (ct, side)
+    return m
+
+
+ITEM_ORDER = ["date", "waybill_no", "driver_name", "driver_phone", "plate", "product",
+              "waybill_weight", "product_weight", "port", "cargo_owner", "invoice", "origin"]
+
+
+def detect_roles(header):
+    """برای هر ستون مشخص می‌کند فیلد مشخصات تانکر است یا ستون هزینه."""
+    cmap = import_cost_map()
+    roles = []
+    for h in header:
+        nk = norm_key(h)
+        if nk in ITEM_HDR_ALIASES:
+            roles.append(("f", ITEM_HDR_ALIASES[nk]))
+        elif nk in cmap:
+            roles.append(("c", cmap[nk]))
+        else:
+            roles.append(None)
+    return roles
+
+
+def set_cost_cell(iid, ct, side, num):
+    """یک خانه هزینه را ثبت می‌کند (دستی) — بر اساس واحد پول نوع هزینه."""
+    cur = q("SELECT * FROM item_costs WHERE item_id=? AND cost_type_id=? AND side=?",
+            (iid, ct["id"], side), one=True)
+    afn = (cur["amount_afn"] if cur else 0) or 0
+    usd = (cur["amount_usd"] if cur else 0) or 0
+    kg = (cur["qty_kg"] if cur else 0) or 0
+    if ct["currency"] == "USD":
+        usd = num
+    elif ct["currency"] == "KG":
+        kg = num
+    else:
+        afn = num
+    if cur:
+        ex("UPDATE item_costs SET amount_afn=?, amount_usd=?, qty_kg=?, manual=1 WHERE id=?",
+           (afn, usd, kg, cur["id"]))
+    else:
+        ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual)
+              VALUES(?,?,?,?,?,?,1)""", (iid, ct["id"], side, afn, usd, kg))
+
+
 def h_items_import(c):
     r = need(c.user, "item")
     if r:
         return r
-    body = ('<h1>ورود گروهی تانکرها</h1><div class="card">'
-            '<p class="mut">فایل اکسل (xlsx) را مستقیم بارگذاری کنید — یا CSV با کدگذاری UTF-8. ستون‌ها: '
-            + "، ".join(esc(x) for x in CSV_COLS) +
-            '. طبق درخواست شما، هزینه‌های تانکرهای وارد‌شده <b>صفر</b> ثبت می‌شوند و بعداً توسط '
-            'حسابدار/محصول‌کننده پر می‌شوند.</p>'
-            '<div class="actions"><a class="btn gray" href="/items/template.xlsx">دانلود قالب اکسل</a>'
+    n_cost = len(cost_columns())
+    body = ('<h1>ورود گروهی تانکرها (مشخصات + هزینه‌ها)</h1><div class="card">'
+            '<p class="mut">همه‌چیز در یک فایل: مشخصات تانکر و هزینه‌ها. ستون‌ها با نامشان شناخته '
+            'می‌شوند، پس ترتیب ستون‌ها مهم نیست. ستون‌ها: <b>' + "، ".join(esc(x) for x in CSV_COLS) +
+            '</b> و بعد از آن هر تعداد ستون هزینه (در قالب اکسل، ' + str(n_cost) +
+            ' ستون هزینه آماده است؛ ستون‌هایی که آخرشان «(محصول‌کننده)» دارد به سمت محصول‌کننده می‌رود).</p>'
+            '<p class="mut">هزینه‌های خالی = محاسبه خودکار سیستم. اگر «شماره_بارنامه» از قبل موجود باشد، '
+            'همان تانکر <b>به‌روزرسانی</b> می‌شود (تانکر تکراری ساخته نمی‌شود).</p>'
+            '<div class="actions"><a class="btn gray" href="/items/template.xlsx">دانلود قالب اکسل (با هزینه‌ها)</a>'
             '<a class="btn gray" href="/items/template.csv">قالب CSV</a></div>'
             '<form method="post" action="/items/import" enctype="multipart/form-data">'
             '<div class="f"><label>فایل اکسل (xlsx) یا CSV</label>'
@@ -2888,18 +3179,26 @@ def h_items_import(c):
             '<div class="actions"><button class="btn">بارگذاری</button></div></form>'
             '<p class="mut" style="margin-top:10px">اگر آپلود فایل کار نکرد، محتوای CSV را اینجا بچسبانید:</p>'
             '<form method="post" action="/items/import"><div class="f"><textarea name="csv" rows="8" '
-            'placeholder="1405/03/11,10225,علی رضا,0799252525,42AB253,گاز مایع,25000,25050,تورغندی,شرکت محمدی,,کابل">'
+            'placeholder="تاریخ,شماره_بارنامه,راننده,شماره_تماس,ترانزیت,نوع_بار,وزن_بارنامه,وزن_محصولی,بندر,مالک_بار,فاکتور,مبدا,فواید عامه,محصولی">'
+            '1405/03/11,10225,علی رضا,0799252525,42AB253,گاز مایع,25000,25050,تورغندی,شرکت محمدی,,کابل,1200,25050'
             '</textarea></div><div class="actions"><button class="btn">پردازش متن</button></div></form>'
             '</div>')
     return ("html", layout(c.user, "ورود گروهی", body, "/items"))
 
 
+def template_cols():
+    cols = list(CSV_COLS) + [name for name, _, _ in cost_columns()]
+    sample = ["1405/03/11", "10225", "علی رضا", "0799252525", "42AB253", "گاز مایع",
+              "25000", "25050", "تورغندی", "شرکت محمدی", "", "کابل"] + ["" for _ in cols[12:]]
+    return cols, sample
+
+
 def h_template(c):
+    cols, sample = template_cols()
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(CSV_COLS)
-    w.writerow(["1405/03/11", "10225", "علی رضا", "0799252525", "42AB253", "گاز مایع",
-                "25000", "25050", "تورغندی", "شرکت محمدی", "", "کابل"])
+    w.writerow(cols)
+    w.writerow(sample)
     data = ("\ufeff" + buf.getvalue()).encode("utf-8")
     return ("raw", ("text/csv; charset=utf-8", data, "attachment; filename=items-template.csv"))
 
@@ -2911,42 +3210,101 @@ def h_items_import_post(c):
     raw = c.form.get("__file", b"") or c.form.get("csv", "")
     if not (raw.strip() if isinstance(raw, str) else raw.strip()):
         return msg_ok(c, "/items/import", "محتوایی برای پردازش نبود.")
-    n_ok = n_err = 0
     try:
         rows = sheet_rows(raw, "file.xlsx" if raw[:2] == b"PK" else "")
     except RuntimeError as e:
         return msg_ok(c, "/items/import", str(e))
-    reader = iter(rows)
-    header = next(reader, None)
-    for row in reader:
-        if not row or not any(x.strip() for x in row):
+    if not rows:
+        return msg_ok(c, "/items/import", "فایل خالی بود.")
+    header = [str(x) for x in rows[0]]
+    roles = detect_roles(header)
+    if sum(1 for x in roles if x) >= 2:
+        data = rows[1:]
+    else:
+        roles = [("f", f) for f in ITEM_ORDER]
+        data = rows
+    n_inv = set()
+    n_ok = n_new = n_upd = n_cells = n_err = 0
+    for row in data:
+        if not row or not any(str(x).strip() for x in row):
             continue
-        row = [x.strip() for x in row] + [""] * 12
+        vals, cells = {}, []
+        for i, role in enumerate(roles):
+            if not role or i >= len(row):
+                continue
+            txt = str(row[i]).strip()
+            if not txt:
+                continue
+            if role[0] == "f":
+                vals[role[1]] = txt
+            else:
+                try:
+                    cells.append((role[1][0], role[1][1], float(txt.replace(",", "").replace("٬", ""))))
+                except ValueError:
+                    pass
+        if not vals and not cells:
+            continue
         try:
-            date = row[0]
-            J.parse(date)
-            prod = q("SELECT id FROM products WHERE name=?", (row[5],), one=True)
-            port = q("SELECT id FROM ports WHERE name=?", (row[8],), one=True)
-            owner = q("SELECT id FROM accounts WHERE name=?", (row[9],), one=True)
-            inv = q("SELECT id,producer_account_id FROM invoices WHERE number=?", (row[10],), one=True) if row[10] else None
-            iid = ex("""INSERT INTO items(invoice_id,date,waybill_no,driver_name,driver_phone,plate,
-                        product_id,port_id,cargo_owner_id,producer_account_id,waybill_weight,product_weight,
-                        liters,origin,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                     (inv["id"] if inv else None, J.fmt(J.parse(date)), row[1], row[2], row[3], row[4],
-                      prod["id"] if prod else None, port["id"] if port else None,
-                      owner["id"] if owner else None,
-                      inv["producer_account_id"] if inv else None,
-                      float(row[6] or 0), float(row[7] or 0), float(row[7] or 0), row[11], c.user["id"]))
-            # هزینه‌ها صفر
-            it = q("SELECT * FROM items WHERE id=?", (iid,), one=True)
-            for cr in calc.compute_rows(it):
-                ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual)
-                      VALUES(?,?,?,0,0,0,1)""", (iid, cr["cost_type_id"], cr["side"]))
-            calc.recalc_invoice(it["invoice_id"])
+            date = J.fmt(J.parse(vals.get("date", "")))
+        except Exception:
+            n_err += 1
+            continue
+        prod = q("SELECT id FROM products WHERE name=?", (vals.get("product", ""),), one=True)
+        port = q("SELECT id FROM ports WHERE name=?", (vals.get("port", ""),), one=True)
+        owner = q("SELECT id FROM accounts WHERE name=?", (vals.get("cargo_owner", ""),), one=True)
+        inv = q("SELECT id,producer_account_id FROM invoices WHERE number=?",
+                (vals.get("invoice", ""),), one=True) if vals.get("invoice") else None
+        wb = vals.get("waybill_no", "")
+        wbw = fnum(vals.get("waybill_weight", "0"))
+        pw = fnum(vals.get("product_weight", "0")) or wbw
+        liters = fnum(vals.get("liters", "0")) or pw
+        item = q("SELECT * FROM items WHERE waybill_no=? AND waybill_no<>''", (wb,), one=True) if wb else None
+        try:
+            if item:
+                iid = item["id"]
+                ex("""UPDATE items SET invoice_id=?, date=?, driver_name=?, driver_phone=?, plate=?,
+                      product_id=?, port_id=?, cargo_owner_id=?, producer_account_id=?,
+                      waybill_weight=?, product_weight=?, liters=?, origin=?, note=? WHERE id=?""",
+                   (inv["id"] if inv else item["invoice_id"], date,
+                    vals.get("driver_name", item["driver_name"] or ""),
+                    vals.get("driver_phone", item["driver_phone"] or ""),
+                    vals.get("plate", item["plate"] or ""),
+                    prod["id"] if prod else item["product_id"],
+                    port["id"] if port else item["port_id"],
+                    owner["id"] if owner else item["cargo_owner_id"],
+                    inv["producer_account_id"] if inv else item["producer_account_id"],
+                    wbw, pw, liters,
+                    vals.get("origin", item["origin"] or ""),
+                    vals.get("note", item["note"] or ""), iid))
+                n_upd += 1
+            else:
+                iid = ex("""INSERT INTO items(invoice_id,date,waybill_no,driver_name,driver_phone,plate,
+                            product_id,port_id,cargo_owner_id,producer_account_id,waybill_weight,
+                            product_weight,liters,origin,note,created_by)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                         (inv["id"] if inv else None, date, wb, vals.get("driver_name", ""),
+                          vals.get("driver_phone", ""), vals.get("plate", ""),
+                          prod["id"] if prod else None, port["id"] if port else None,
+                          owner["id"] if owner else None,
+                          inv["producer_account_id"] if inv else None,
+                          wbw, pw, liters, vals.get("origin", ""), vals.get("note", ""),
+                          c.user["id"]))
+                if not cells:
+                    calc.apply_costs(iid)      # هزینه‌های خودکار
+                n_new += 1
+            for ct, side, num in cells:
+                set_cost_cell(iid, ct, side, num)
+                n_cells += 1
+            it = q("SELECT invoice_id FROM items WHERE id=?", (iid,), one=True)
+            if it and it["invoice_id"]:
+                n_inv.add(it["invoice_id"])
             n_ok += 1
         except Exception:
             n_err += 1
-    return msg_ok(c, "/items", "%d تانکر وارد شد، %d سطر خطا داشت." % (n_ok, n_err))
+    for inv_id in n_inv:
+        calc.recalc_invoice(inv_id)
+    return msg_ok(c, "/items", "%d تانکر پردازش شد (%d جدید، %d به‌روزرسانی) و %d خانه هزینه ثبت شد؛ %d سطر خطا داشت."
+                  % (n_ok, n_new, n_upd, n_cells, n_err))
 
 
 # ---------------- تنظیمات فاکتور و سربرگ ----------------
@@ -3165,10 +3523,10 @@ def h_template_xlsx(c):
     r = need(c.user, "item")
     if r:
         return r
-    data = xlsx_bytes(list(CSV_COLS),
-                      ["1405/03/11", "10225", "علی رضا", "0799252525", "42AB253", "گاز مایع",
-                       "25000", "25050", "تورغندی", "شرکت محمدی", "", "کابل"],
-                      widths=[13, 12, 16, 14, 12, 14, 13, 13, 14, 18, 18, 14], title="تانکرها")
+    cols, sample = template_cols()
+    widths = [13, 12, 16, 14, 12, 14, 13, 13, 14, 18, 18, 14] + \
+             [max(11, min(26, len(n) + 4)) for n in cols[12:]]
+    data = xlsx_bytes(cols, sample, widths=widths, title="تانکرها و هزینه‌ها")
     return ("raw", ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data,
                     "attachment; filename=items-template.xlsx"))
 
@@ -3723,6 +4081,7 @@ ROUTES = [
     ("GET", r"^/logout$", h_logout), ("GET", r"^/$", h_dash),
     ("GET", r"^/accounts$", h_accounts), ("GET", r"^/accounts/new$", h_account_new),
     ("GET", r"^/accounts/edit/(\d+)$", h_account_edit), ("POST", r"^/accounts/save$", h_account_save),
+    ("POST", r"^/accounts/delete$", h_account_delete), ("POST", r"^/accounts/open$", h_account_open),
     ("GET", r"^/products$", h_products), ("GET", r"^/products/new$", h_product_new),
     ("GET", r"^/products/edit/(\d+)$", h_product_edit), ("POST", r"^/products/save$", h_product_save),
     ("GET", r"^/ports$", h_ports), ("GET", r"^/ports/new$", h_port_new),
@@ -3736,6 +4095,7 @@ ROUTES = [
     ("GET", r"^/contracts$", h_contracts), ("GET", r"^/contracts/new$", h_contract_new),
     ("GET", r"^/contracts/edit/(\d+)$", h_contract_edit), ("POST", r"^/contracts/save$", h_contract_save),
     ("POST", r"^/contracts/close$", h_contract_close),
+    ("POST", r"^/contracts/delete$", h_contract_delete), ("POST", r"^/contracts/open$", h_contract_open),
     ("GET", r"^/invoices$", h_invoices), ("GET", r"^/invoices/new$", h_invoice_new),
     ("GET", r"^/invoices/import$", h_invoices_import), ("POST", r"^/invoices/import$", h_invoices_import_post),
     ("GET", r"^/invoices/template\.xlsx$", lambda c: h_invoices_template(c, "xlsx")),
@@ -3748,6 +4108,7 @@ ROUTES = [
     ("POST", r"^/invoices/expense/delete$", h_invoice_expense_delete),
     ("POST", r"^/invoices/tranship/save$", h_tranship_save),
     ("GET", r"^/invoices/recalc-all$", h_invoices_recalc),
+    ("POST", r"^/invoices/note/save$", h_invoice_note_save),
     ("GET", r"^/invoices/(\d+)$", h_invoice_view),
     ("GET", r"^/items$", h_items), ("GET", r"^/items/new$", h_item_new),
     ("GET", r"^/items/import$", h_items_import), ("POST", r"^/items/import$", h_items_import_post),
@@ -3763,6 +4124,7 @@ ROUTES = [
     ("GET", r"^/settings/backup\.db$", h_backup_download),
     ("GET", r"^/items/template\.csv$", h_template),
     ("POST", r"^/items/bulk$", h_items_bulk), ("POST", r"^/items/costs/save$", h_item_costs_save),
+    ("POST", r"^/items/costs/action$", h_item_costs_action),
     ("GET", r"^/items/edit/(\d+)$", h_item_edit), ("POST", r"^/items/save$", h_item_save),
     ("GET", r"^/items/(\d+)/recalc$", h_item_recalc), ("GET", r"^/items/(\d+)$", h_item_view),
     ("GET", r"^/journal$", h_journal), ("GET", r"^/journal/new$", h_journal_new),

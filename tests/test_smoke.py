@@ -79,6 +79,29 @@ def main():
     check("جمع فاکتور به‌روز شد", ivo["total_afn_customer"] > 0 and ivo["total_kg"] == 25050)
     check("جمع سمت محصول‌کننده ثبت شد", ivo["total_afn_producer"] > 0)
 
+    print("۶) ورود گروهی تانکر + هزینه در یک فایل")
+    import server
+    cols, sample = server.template_cols()
+    check("قالب اکسل هم مشخصات تانکر و هم ستون‌های هزینه دارد",
+          len(cols) == len(server.CSV_COLS) + len(server.cost_columns()) and len(cols) > len(server.CSV_COLS))
+    roles = server.detect_roles(["تاریخ", "شماره_بارنامه", "فواید عامه", "فواید عامه (محصول‌کننده)"])
+    check("نام ستون‌ها تشخیص داده می‌شود (ترتیب مهم نیست)",
+          roles[0] == ("f", "date") and roles[1] == ("f", "waybill_no")
+          and roles[2] is not None and roles[2][1][1] == "customer"
+          and roles[3] is not None and roles[3][1][1] == "producer", roles)
+    check("نام ستون با فاصله/بی‌نیم‌فاصله هم پذیرفته می‌شود",
+          server.detect_roles(["شماره بارنامه"])[0] == ("f", "waybill_no"))
+    check("عدد فارسی و جداکننده هزار پذیرفته می‌شود", server.fnum("۲۵٬۰۰۰") == 25000 and server.fnum("1,200") == 1200)
+
+    print("۷) حذف/بستن حساب و قرارداد")
+    fresh = ex("INSERT INTO accounts(name,type) VALUES('حساب آزمایشی حذف','other')")
+    check("حساب بدون ارجاع، مرجعی ندارد و حذف‌شدنی است", server.account_refs(fresh) == [], server.account_refs(fresh))
+    used = q("SELECT producer_account_id a FROM invoices LIMIT 1", one=True)["a"]
+    check("حساب دارای فاکتور به‌عنوان مرجع شناخته می‌شود",
+          any("فاکتور" in lbl for lbl, _ in server.account_refs(used)))
+    check("قرارداد دارای فاکتور به‌عنوان مرجع شناخته می‌شود",
+          any("فاکتور" in lbl for lbl, _ in server.contract_refs(q("SELECT contract_id c FROM invoices LIMIT 1", one=True)["c"])))
+
     print()
     if fails:
         print("ناموفق: %d تست" % len(fails))
