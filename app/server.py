@@ -222,6 +222,12 @@ p.extras{margin:4px 0 2px;font-size:12.5px;color:#0f172a;background:#f1f7f8;bord
 label.chk-inline{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#334155;
   background:#f8fafc;border:1px solid #e2e8f0;border-radius:9px;padding:6px 10px;cursor:pointer}
 label.chk-inline input{margin:0}
+
+details.newinv{border:1px solid #cfe3e7;background:#f4fafb;border-radius:10px;padding:8px 12px;margin:0 0 8px}
+details.newinv summary{cursor:pointer;font-weight:600;font-size:12.5px;color:#0d6b7a;list-style:none}
+details.newinv summary::-webkit-details-marker{display:none}
+details.newinv[open] summary{margin-bottom:8px}
+details.newinv .form-grid{gap:10px}
 """
 
 NAV = [
@@ -465,6 +471,34 @@ APP_JS = r"""
       if (!c.disabled) c.checked = !!on;
     });
     window.bkCount(formId);
+    return false;
+  };
+
+  window.bkCollect = function (formId, hiddenName, panelId) {
+    var boxes = document.querySelectorAll('input[type=checkbox][form="' + formId + '"]');
+    var vals = [];
+    Array.prototype.forEach.call(boxes, function (c) { if (c.checked && !c.disabled) vals.push(c.value); });
+    if (!vals.length) {
+      alert('اول تانکرها را از فهرست تیک بزنید (یا «انتخاب همه» را بزنید).');
+      return false;
+    }
+    var form = document.getElementById(panelId || 'newinv');
+    var hid = form ? form.querySelector('input[name="' + hiddenName + '"]') : null;
+    if (!hid) return false;
+    hid.value = vals.join(',');
+    return true;
+  };
+
+  window.bkNewInv = function (sel) {
+    if (sel && sel.value === '__new__') {
+      var d = document.getElementById('newinv-panel');
+      if (d) {
+        d.open = true;
+        d.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        var f = d.querySelector('input[name=date]');
+        if (f) f.focus();
+      }
+    }
     return false;
   };
 
@@ -1931,6 +1965,67 @@ def h_item_field_delete(c):
     return msg_ok(c, "/items/fields", "فیلد حذف شد.")
 
 
+def new_invoice_panel():
+    """پنل «ایجاد فاکتور جدید برای تانکرهای انتخاب‌شده» در فهرست تانکرها."""
+    cons = q("SELECT id,name FROM contracts WHERE closed=0 ORDER BY name")
+    prods = q("SELECT id,name FROM accounts WHERE type='producer' AND closed=0 ORDER BY name")
+    return ('<details class="newinv" id="newinv-panel">'
+            '<summary>＋ ساخت فاکتور جدید برای تانکرهای انتخاب‌شده (بدون رفتن به فرم فاکتورها)</summary>'
+            '<form id="newinv" method="post" action="/items/new-invoice" '
+            'onsubmit="return bkCollect(\'bulk\', \'ids\', \'newinv\')">'
+            '<input type="hidden" name="ids">'
+            '<div class="form-grid">'
+            + datef("date", "تاریخ فاکتور")
+            + txt("number", "شماره فاکتور", "", hint="خالی بگذارید = شماره خودکار (مثل SM-1405-02)")
+            + sel("contract_id", "قرارداد", [(r["id"], r["name"]) for r in cons], cons[0]["id"] if cons else None, True)
+            + sel("producer_account_id", "محصول‌کننده",
+                  [(r["id"], r["name"]) for r in prods], prods[0]["id"] if prods else None, True)
+            + chk("tranship", "این فاکتور ترانشیپ دارد")
+            + txt("note", "شرح فاکتور", "")
+            + '</div><div class="actions">'
+            '<button class="btn">ایجاد فاکتور و انتقال تانکرهای انتخاب‌شده</button>'
+            '<span class="mut" style="font-size:12px">قرارداد و محصول‌کننده از همین‌جا گرفته می‌شود و '
+            'هزینه‌های تانکرها بازمحاسبه می‌شوند.</span></div></form></details>')
+
+
+def h_items_new_invoice(c):
+    """ساخت فاکتور از همان فهرست تانکرها و انتقال تانکرهای انتخاب‌شده به آن."""
+    r = need(c.user, "invoice")
+    if r:
+        return r
+    ids = [int(x) for x in c.form.get("ids", "").split(",") if x.strip().isdigit()]
+    if not ids:
+        return msg_ok(c, "/items", "هیچ تانکری انتخاب نشده بود؛ اول تانکرها را تیک بزنید.")
+    d = J.fmt(c.gj("date"))
+    if period_locked(d):
+        return lock_error(c, d, "/items")
+    cid = c.gi("contract_id") or None
+    prod = c.gi("producer_account_id") or None
+    if not cid:
+        return ("html", layout(c.user, "خطا", '<div class="err">قرارداد الزامی است؛ در پنل «ساخت فاکتور جدید» '
+                              'قرارداد را انتخاب کنید.</div><div class="actions">'
+                              '<a class="btn gray" href="/items">بازگشت به تانکرها</a></div>'))
+    if not prod:
+        return ("html", layout(c.user, "خطا", '<div class="err">محصول‌کننده الزامی است؛ یک فاکتور فقط تانکرهای '
+                              'یک محصول‌کننده را دارد.</div><div class="actions">'
+                              '<a class="btn gray" href="/items">بازگشت به تانکرها</a></div>'))
+    number = c.g("number").strip() or calc.next_invoice_number(d)
+    if q("SELECT id FROM invoices WHERE number=?", (number,), one=True):
+        return msg_ok(c, "/items", "شماره فاکتور «%s» از قبل هست؛ شماره دیگری بدهید یا خالی بگذارید." % number)
+    nid = ex("""INSERT INTO invoices(number,date,contract_id,producer_account_id,tranship,note,created_by)
+                VALUES(?,?,?,?,?,?,?)""",
+             (number, d, cid, prod, 1 if c.g("tranship") else 0, c.g("note"), c.user["id"]))
+    moved = 0
+    for iid in ids:
+        old_inv = item_invoice(iid)
+        ex("UPDATE items SET invoice_id=?, producer_account_id=? WHERE id=?", (nid, prod, iid))
+        calc.apply_costs(iid)
+        recalc_many(old_inv, nid)
+        moved += 1
+    calc.recalc_invoice(nid)
+    return msg_ok(c, "/invoices/%d" % nid, "فاکتور %s ساخته شد و %d تانکر به آن منتقل شد." % (number, moved))
+
+
 def h_items(c):
     u = c.user
     if not u:
@@ -1981,7 +2076,9 @@ def h_items(c):
                 '<select name="action" style="width:auto"><option value="move">انتقال به فاکتور</option>'
                 '<option value="free">برداشتن از فاکتور</option>'
                 '<option value="delete">حذف</option></select>'
-                '<select name="target" style="width:auto">%s</select>'
+                '<select name="target" id="bulk-target" style="width:auto" onchange="return bkNewInv(this)">'
+                '<option value="">— فاکتور مقصد —</option>%s'
+                '<option value="__new__">＋ ایجاد فاکتور جدید…</option></select>'
                 '<button class="btn">اجرا</button></form>'
                 % (sc_inv, sc_free,
                    "".join('<option value="%d">%s</option>' % (r["id"], esc(r["number"]))
@@ -1992,7 +2089,8 @@ def h_items(c):
                    '<input type="hidden" name="invoice_id" value="%s"><input type="hidden" name="free" value="%d">'
                    '<button class="btn red sm">حذف همه تانکرهای این فهرست</button>'
                    '<span class="mut">هزینه‌ها و مشخصات تکمیلی آن‌ها هم پاک می‌شود.</span></form>'
-                   % (sc_inv, sc_free)))
+                   % (sc_inv, sc_free))
+                + new_invoice_panel())
     body = ('<h1>تانکرها</h1>'
             '<div class="tabs"><a class="%s" href="/items">همه</a><a class="%s" href="/items?free=1">بدون فاکتور</a></div>'
             % ("on" if not c.query.get("free") else "", "on" if c.query.get("free") else "")
@@ -2374,6 +2472,9 @@ def h_items_bulk(c):
         return msg_ok(c, "/items", "هیچ تانکری انتخاب نشده بود.")
     action = c.g("action")
     target = c.gi("target") or None
+    if action == "move" and not target:
+        return msg_ok(c, "/items", "فاکتور مقصد انتخاب نشده؛ یا از فهرست انتخاب کنید یا با "
+                                  "«ایجاد فاکتور جدید» فاکتور بسازید.")
     done = 0
     for iid in ids:
         old_inv = item_invoice(iid)
@@ -4592,7 +4693,8 @@ ROUTES = [
     ("GET", r"^/settings$", h_settings), ("POST", r"^/settings/save$", h_settings_save),
     ("GET", r"^/settings/backup\.db$", h_backup_download),
     ("GET", r"^/items/template\.csv$", h_template),
-    ("POST", r"^/items/bulk$", h_items_bulk), ("POST", r"^/items/costs/save$", h_item_costs_save),
+    ("POST", r"^/items/bulk$", h_items_bulk),
+    ("POST", r"^/items/new-invoice$", h_items_new_invoice), ("POST", r"^/items/costs/save$", h_item_costs_save),
     ("POST", r"^/items/costs/action$", h_item_costs_action),
     ("GET", r"^/items/edit/(\d+)$", h_item_edit), ("POST", r"^/items/save$", h_item_save),
     ("GET", r"^/items/(\d+)/recalc$", h_item_recalc), ("GET", r"^/items/(\d+)$", h_item_view),
