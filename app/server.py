@@ -195,6 +195,9 @@ table.dense tfoot td{padding:6px 8px;background:#f8fafc;font-weight:700;font-siz
 .kpis .k b{font-size:14px;color:#0f172a}
 .savebar{position:sticky;bottom:0;z-index:6;background:#fff;border-top:1px solid #e2e8f0;
   padding:9px 10px;display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+
+.toolbar{margin:0 0 12px;padding:8px 10px;background:#fff;border:1px solid #e2e8f0;border-radius:11px;gap:6px}
+.toolbar .btn{box-shadow:none}
 """
 
 NAV = [
@@ -1848,16 +1851,27 @@ def h_item_view(c, iid):
         tbl = ('<div class="card"><form method="post" action="/items/costs/save">'
                '<input type="hidden" name="item_id" value="%d">%s'
                '<div class="savebar"><button class="btn">ذخیره هزینه‌ها</button>'
-               '%s<a class="btn gray" href="/items/%d/recalc" title="مقادیر دستی حفظ می‌شود">بازمحاسبه خودکار</a>'
-               '<a class="btn gray" href="/items/edit/%d">ویرایش مشخصات تانکر</a>'
-               '<a class="btn gray" href="/items/%d/producer/copy">کپی هزینه مشتری به محصول‌کننده</a>'
-               '<a class="btn gray" href="/items/%d/producer/zero">صفر کردن سمت محصول‌کننده</a>'
-               '</div></form></div>'
-               % (it["id"], grid, back, it["id"], it["id"], it["id"], it["id"]))
+               '<span class="mut" style="font-size:12px">جمع‌ها با ذخیره، در فاکتور هم به‌روز می‌شود.</span>'
+               '</div></form></div>' % (it["id"], grid))
     else:
-        tbl = '<div class="card">%s<div class="actions">%s</div></div>' % (grid, back)
-    body = ('<h1>تانکر %s</h1>%s%s%s'
-            % (esc(it["waybill_no"] or it["id"]), info, kpis, tbl))
+        tbl = '<div class="card">%s</div>' % grid
+    # کلیدهای عملیات، بالای فرم و زیر مجموع‌ها
+    if can_edit:
+        tools = ('<div class="actions toolbar">%s'
+                 '<a class="btn gray sm" href="/items/%d/recalc" title="مقادیر دستی حفظ می‌شود">بازمحاسبه خودکار</a>'
+                 '<a class="btn gray sm" href="/items/edit/%d">ویرایش مشخصات تانکر</a>'
+                 '<a class="btn gray sm" href="/items/%d/producer/copy">کپی هزینه مشتری به محصول‌کننده</a>'
+                 '<a class="btn red sm" href="/items/%d/customer/zero" '
+                 'onclick="return confirm(\'همه اقلام سمت مشتری صفر می‌شود. مطمئن هستید؟\')">'
+                 'صفر کردن سمت مشتری</a>'
+                 '<a class="btn red sm" href="/items/%d/producer/zero" '
+                 'onclick="return confirm(\'همه اقلام سمت محصول‌کننده صفر می‌شود. مطمئن هستید؟\')">'
+                 'صفر کردن سمت محصول‌کننده</a></div>'
+                 % (back, it["id"], it["id"], it["id"], it["id"], it["id"]))
+    else:
+        tools = '<div class="actions">%s</div>' % back
+    body = ('<h1>تانکر %s</h1>%s%s%s%s'
+            % (esc(it["waybill_no"] or it["id"]), info, kpis, tools, tbl))
     return ("html", layout(u, "تانکر", body, "/items", c.query.get("msg"), crumbs=crumbs))
 
 
@@ -3078,6 +3092,18 @@ def h_producer_zero(c, iid):
     return msg_ok(c, "/items/%s" % iid, "همه اقلام سمت محصول‌کننده صفر شد.")
 
 
+def h_customer_zero(c, iid):
+    r = need(c.user, "cost")
+    if r:
+        return r
+    iid = int(iid)
+    ex("UPDATE item_costs SET amount_afn=0, amount_usd=0, qty_kg=0, manual=1 "
+       "WHERE item_id=? AND side='customer'", (iid,))
+    inv = q("SELECT invoice_id FROM items WHERE id=?", (iid,), one=True)
+    calc.recalc_invoice(inv["invoice_id"] if inv else None)
+    return msg_ok(c, "/items/%s" % iid, "همه اقلام سمت مشتری صفر شد.")
+
+
 def h_producer_copy(c, iid):
     r = need(c.user, "cost")
     if r:
@@ -3729,6 +3755,7 @@ ROUTES = [
     ("GET", r"^/items/costs/template\.csv$", h_costs_template),
     ("GET", r"^/items/costs/template\.xlsx$", h_costs_template_xlsx),
     ("GET", r"^/items/template\.xlsx$", h_template_xlsx),
+    ("GET", r"^/items/(\d+)/customer/zero$", h_customer_zero),
     ("GET", r"^/items/(\d+)/producer/zero$", h_producer_zero),
     ("GET", r"^/items/(\d+)/producer/copy$", h_producer_copy),
     ("GET", r"^/invoices/(\d+)/print$", h_invoice_print),
