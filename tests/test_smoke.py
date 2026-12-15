@@ -109,6 +109,25 @@ def main():
     check("سطر بدون پلاک رد می‌شود", any("پلاک" in e for e in parsed[2]["errors"]), parsed[2]["errors"])
     check("سطر بدون وزن رد می‌شود", any("وزن" in e for e in parsed[3]["errors"]), parsed[3]["errors"])
 
+    hdr_costs = [["تاریخ", "ترانزیت", "وزن محصولی", "محصولی"], ["1405/04/12", "42AA111", "25000", "25000"]]
+    hdr_plain = [["تاریخ", "ترانزیت", "وزن محصولی"], ["1405/04/12", "42AA111", "25000"]]
+    check("وقتی فایل ستون هزینه دارد، حالت «مقادیر فایل» فعال می‌شود",
+          server.parse_import_rows(hdr_costs)[0]["cost_mode"] is True)
+    check("فایل بدون ستون هزینه، حالت خودکار دارد",
+          server.parse_import_rows(hdr_plain)[0]["cost_mode"] is False)
+
+    rec = {"line": 2, "vals": {"date": "1405/04/12", "waybill_no": "T-IMP", "plate": "42T100",
+                               "waybill_weight": "25000", "product_weight": "25000"},
+           "fvals": {}, "cells": [], "errors": [], "cost_mode": True,
+           "date": "1405/04/12", "plate": "42T100", "waybill_no": "T-IMP", "wbw": 25000.0, "pw": 25000.0}
+    imp_id, _inv, _new = server.import_one_row(rec, 1)
+    ex("UPDATE items SET invoice_id=? WHERE id=?", (inv, imp_id))
+    calc.apply_costs(imp_id)
+    check("ستون‌های هزینه‌ای که در فایل خالی بوده‌اند صفر می‌مانند (بازمحاسبه هم پرشان نمی‌کند)",
+          calc.item_totals(imp_id)["afn_customer"] == 0, calc.item_totals(imp_id))
+    ex("DELETE FROM item_costs WHERE item_id=?", (imp_id,))
+    ex("DELETE FROM items WHERE id=?", (imp_id,))
+
     print("۸) کاتالوگ مشخصات تانکر")
     seeds = [d["name"] for d in server.item_field_defs(active_only=False)]
     check("فیلد «پلیت ترانشیپ» در کاتالوگ موجود است", "پلیت ترانشیپ" in seeds, seeds)

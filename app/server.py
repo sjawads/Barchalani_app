@@ -3469,7 +3469,9 @@ def h_items_import(c):
             ' ستون هزینه آماده است؛ ستون‌هایی که آخرشان «(محصول‌کننده)» دارد به سمت محصول‌کننده می‌رود).</p>'
             '<p class="mut">ستون‌های «کاتالوگ مشخصات تانکر» (مثل پلیت ترانشیپ) هم اگر با همان نام در '
             'سربرگ باشند شناسایی و در مشخصات تانکر ثبت می‌شوند.</p>'
-            '<p class="mut">هزینه‌های خالی = محاسبه خودکار سیستم. اگر «شماره_بارنامه» از قبل موجود باشد، '
+            '<p class="mut">اگر فایل ستون هزینه داشته باشد، همان مقادیر فایل حاکم است و هر هزینه‌ای که '
+            'خانه‌اش خالی باشد <b>صفر</b> ثبت می‌شود (نه محاسبه خودکار). فقط وقتی فایل هیچ ستون هزینه‌ای '
+            'نداشته باشد، هزینه‌ها خودکار محاسبه می‌شوند. اگر «شماره_بارنامه» از قبل موجود باشد، '
             'همان تانکر <b>به‌روزرسانی</b> می‌شود (تانکر تکراری ساخته نمی‌شود).</p>'
             '<div class="actions"><a class="btn gray" href="/items/template.xlsx">دانلود قالب اکسل (با هزینه‌ها)</a>'
             '<a class="btn gray" href="/items/template.csv">قالب CSV</a></div>'
@@ -3514,6 +3516,7 @@ def parse_import_rows(rows):
     else:
         roles = [("f", f) for f in ITEM_ORDER]
         data, start_line = rows, 1
+    cost_mode = any(r and r[0] == "c" for r in roles)   # فایل ستون هزینه دارد؟
     out = []
     for n, row in enumerate(data, start=start_line):
         if not row or not any(str(x).strip() for x in row):
@@ -3535,7 +3538,8 @@ def parse_import_rows(rows):
                                   float(txt.replace(",", "").replace("٬", ""))])
                 except ValueError:
                     pass
-        rec = {"line": n, "vals": vals, "fvals": fvals, "cells": cells, "errors": []}
+        rec = {"line": n, "vals": vals, "fvals": fvals, "cells": cells, "errors": [],
+               "cost_mode": cost_mode}
         try:
             rec["date"] = J.fmt(J.parse(vals.get("date", "")))
         except Exception:
@@ -3602,9 +3606,13 @@ def import_one_row(rec, user_id):
                   owner["id"] if owner else None,
                   inv["producer_account_id"] if inv else None,
                   wbw, pw, liters, vals.get("origin", ""), vals.get("note", ""), user_id))
-        if not rec["cells"]:
-            calc.apply_costs(iid)
+        calc.apply_costs(iid)          # ساخت کامل ردیف‌های هزینه
         is_new = True
+    if rec.get("cost_mode"):
+        # فایل ستون هزینه دارد ⇒ هر هزینه‌ای که در فایل خالی بوده «صفر» ثبت می‌شود
+        # (دستی، تا بازمحاسبه خودکار بعدی آن را با مقدار پیش‌فرض پر نکند)
+        ex("""UPDATE item_costs SET amount_afn=0, amount_usd=0, qty_kg=0, manual=1
+              WHERE item_id=?""", (iid,))
     for fid, fval in fvals.items():
         cur = q("SELECT id FROM item_field_values WHERE item_id=? AND field_id=?", (iid, fid), one=True)
         if cur:
