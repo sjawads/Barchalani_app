@@ -109,7 +109,7 @@ def main():
     check("سطر بدون پلاک رد می‌شود", any("پلاک" in e for e in parsed[2]["errors"]), parsed[2]["errors"])
     check("سطر بدون وزن رد می‌شود", any("وزن" in e for e in parsed[3]["errors"]), parsed[3]["errors"])
 
-    print("۷) کاتالوگ مشخصات تانکر")
+    print("۸) کاتالوگ مشخصات تانکر")
     seeds = [d["name"] for d in server.item_field_defs(active_only=False)]
     check("فیلد «پلیت ترانشیپ» در کاتالوگ موجود است", "پلیت ترانشیپ" in seeds, seeds)
     nf = ex("INSERT INTO item_field_defs(name,ftype,unit,sort,show_in_list,active) VALUES('نمبر کانتینر','text','',30,1,1)")
@@ -127,7 +127,7 @@ def main():
     ex("UPDATE item_field_values SET value='' WHERE field_id=?", (nf,))
     check("بعد از خالی شدن مقدار، حذف مجاز است", server.item_field_value_count(nf) == 0)
 
-    print("۸) حذف/بستن حساب و قرارداد")
+    print("۹) حذف/بستن حساب و قرارداد")
     fresh = ex("INSERT INTO accounts(name,type) VALUES('حساب آزمایشی حذف','other')")
     check("حساب بدون ارجاع، مرجعی ندارد و حذف‌شدنی است", server.account_refs(fresh) == [], server.account_refs(fresh))
     used = q("SELECT producer_account_id a FROM invoices LIMIT 1", one=True)["a"]
