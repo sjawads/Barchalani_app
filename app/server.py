@@ -3,6 +3,7 @@ import csv
 import io
 import os
 import re
+import json
 import secrets
 import urllib.parse
 from html.parser import HTMLParser
@@ -213,6 +214,10 @@ td form{display:inline-block;margin:0}
 td form .btn{vertical-align:middle}
 
 p.extras{margin:4px 0 2px;font-size:12.5px;color:#0f172a;background:#f1f7f8;border:1px solid #d8ebee;border-radius:8px;padding:6px 10px}
+
+.actions.bulkbar{position:sticky;top:0;z-index:5;background:#fff;border:1px solid #e2e8f0;border-radius:10px;
+  padding:8px 10px;margin:0 0 8px;box-shadow:0 2px 8px rgba(15,23,42,.05)}
+.actions.bulkbar .pill[data-count]{background:#f1f5f9;color:#0f172a;font-size:12px;padding:4px 10px;border-radius:8px}
 """
 
 NAV = [
@@ -449,7 +454,44 @@ APP_JS = r"""
     document.addEventListener('scroll', function () { if (active === api) place(); }, true);
   }
 
+  window.bkCheckAll = function (formId, on) {
+    var boxes = document.querySelectorAll('input[type=checkbox][form="' + formId + '"]');
+    Array.prototype.forEach.call(boxes, function (c) {
+      if (!c.disabled) c.checked = !!on;
+    });
+    window.bkCount(formId);
+    return false;
+  };
+
+  window.bkCount = function (formId) {
+    var boxes = document.querySelectorAll('input[type=checkbox][form="' + formId + '"]');
+    var n = 0, tot = 0, sum = 0;
+    Array.prototype.forEach.call(boxes, function (c) {
+      if (c.disabled) return;
+      tot++;
+      if (c.checked) { n++; sum += parseFloat(c.getAttribute('data-amt') || '0') || 0; }
+    });
+    var out = document.querySelector('[data-count="' + formId + '"]');
+    if (out) out.textContent = n ? (n + ' از ' + tot + ' انتخاب شده') : 'هیچ‌کدام انتخاب نشده';
+    var sm = document.querySelector('[data-sum="' + formId + '"]');
+    if (sm) sm.textContent = sum ? fmt(sum) : '0';
+    return n;
+  };
+
+  function bindChecks() {
+    var boxes = document.querySelectorAll('input[type=checkbox][form]');
+    Array.prototype.forEach.call(boxes, function (c) {
+      if (c.getAttribute('data-bk') === '1') return;
+      c.setAttribute('data-bk', '1');
+      c.addEventListener('change', function () { window.bkCount(c.getAttribute('form')); });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-count-form]'), function (el) {
+      window.bkCount(el.getAttribute('data-count-form'));
+    });
+  }
+
   function init() {
+    bindChecks();
     Array.prototype.forEach.call(document.querySelectorAll('select'), function (s) {
       if (s.getAttribute('data-plain') === '1') return;
       if (s.parentNode && s.parentNode.className === 'ss') return;
@@ -1920,21 +1962,34 @@ def h_items(c):
                               + [("x%d" % d["id"], d["name"]) for d in list_defs])
     bulk = ""
     if can(u, "item") or can(u, "invoice"):
-        bulk = ('<form id="bulk" method="post" action="/items/bulk" class="actions">'
+        sc_inv = esc(c.query.get("invoice_id", ""))
+        sc_free = 1 if c.query.get("free") else 0
+        bulk = ('<form id="bulk" method="post" action="/items/bulk" class="actions bulkbar">'
                 '<input type="hidden" name="invoice_id" value="%s">'
+                '<input type="hidden" name="free" value="%d">'
+                '<button type="button" class="btn gray sm" onclick="return bkCheckAll(\'bulk\', true)">انتخاب همه</button>'
+                '<button type="button" class="btn gray sm" onclick="return bkCheckAll(\'bulk\', false)">هیچ‌کدام</button>'
+                '<span class="pill" data-count="bulk" data-count-form="bulk">هیچ‌کدام انتخاب نشده</span>'
                 '<span class="mut">تانکرهای انتخاب‌شده:</span>'
                 '<select name="action" style="width:auto"><option value="move">انتقال به فاکتور</option>'
                 '<option value="free">برداشتن از فاکتور</option>'
                 '<option value="delete">حذف</option></select>'
                 '<select name="target" style="width:auto">%s</select>'
                 '<button class="btn">اجرا</button></form>'
-                % (esc(c.query.get("invoice_id", "")),
+                % (sc_inv, sc_free,
                    "".join('<option value="%d">%s</option>' % (r["id"], esc(r["number"]))
-                           for r in q("SELECT id,number FROM invoices ORDER BY id DESC LIMIT 200"))))
+                           for r in q("SELECT id,number FROM invoices ORDER BY id DESC LIMIT 200")))
+                + ('<form method="post" action="/items/bulk" class="actions" '
+                   'onsubmit="return confirm(\'همه تانکرهای همین فهرست حذف شوند؟ این کار برگشت‌پذیر نیست.\')">'
+                   '<input type="hidden" name="all" value="1"><input type="hidden" name="action" value="delete">'
+                   '<input type="hidden" name="invoice_id" value="%s"><input type="hidden" name="free" value="%d">'
+                   '<button class="btn red sm">حذف همه تانکرهای این فهرست</button>'
+                   '<span class="mut">هزینه‌ها و مشخصات تکمیلی آن‌ها هم پاک می‌شود.</span></form>'
+                   % (sc_inv, sc_free)))
     body = ('<h1>تانکرها</h1>'
             '<div class="tabs"><a class="%s" href="/items">همه</a><a class="%s" href="/items?free=1">بدون فاکتور</a></div>'
             % ("on" if not c.query.get("free") else "", "on" if c.query.get("free") else "")
-            + tbl + bulk
+            + bulk + tbl
             + ('<div class="actions"><a class="btn" href="/items/new">ثبت تانکر</a>'
                '<a class="btn gray" href="/items/import">ورود گروهی از اکسل (مشخصات + هزینه‌ها)</a>'
                '<a class="btn gray" href="/items/template.csv">دانلود قالب تانکرها</a>'
@@ -2294,6 +2349,18 @@ def h_items_bulk(c):
     if not can(u, "item") and not can(u, "invoice"):
         return need(u, "item")
     ids = [int(x) for x in c.form.get("ids", "").split(",") if x.strip().isdigit()]
+    if c.g("all") == "1":
+        where, args = [], []
+        if c.gi("invoice_id"):
+            where.append("invoice_id=?")
+            args.append(c.gi("invoice_id"))
+        if c.g("free"):
+            where.append("invoice_id IS NULL")
+        if u["role"] == "producer" and u["account_id"]:
+            where.append("producer_account_id=?")
+            args.append(u["account_id"])
+        ids = [r["id"] for r in q("SELECT id FROM items" + (" WHERE " + " AND ".join(where) if where else ""),
+                                  tuple(args))]
     if not ids:
         return msg_ok(c, "/items", "هیچ تانکری انتخاب نشده بود.")
     action = c.g("action")
@@ -2303,6 +2370,7 @@ def h_items_bulk(c):
         old_inv = item_invoice(iid)
         if action == "delete" and can(u, "delete"):
             ex("DELETE FROM item_costs WHERE item_id=?", (iid,))
+            ex("DELETE FROM item_field_values WHERE item_id=?", (iid,))
             ex("DELETE FROM items WHERE id=?", (iid,))
             recalc_many(old_inv)
         elif action == "move":
@@ -3437,29 +3505,17 @@ def h_template(c):
     return ("raw", ("text/csv; charset=utf-8", data, "attachment; filename=items-template.csv"))
 
 
-def h_items_import_post(c):
-    r = need(c.user, "item")
-    if r:
-        return r
-    raw = c.form.get("__file", b"") or c.form.get("csv", "")
-    if not (raw.strip() if isinstance(raw, str) else raw.strip()):
-        return msg_ok(c, "/items/import", "محتوایی برای پردازش نبود.")
-    try:
-        rows = sheet_rows(raw, "file.xlsx" if raw[:2] == b"PK" else "")
-    except RuntimeError as e:
-        return msg_ok(c, "/items/import", str(e))
-    if not rows:
-        return msg_ok(c, "/items/import", "فایل خالی بود.")
+def parse_import_rows(rows):
+    """سطرهای فایل را می‌خواند و برای هر سطر مشخصات + هزینه + خطاها را برمی‌گرداند."""
     header = [str(x) for x in rows[0]]
     roles = detect_roles(header)
     if sum(1 for x in roles if x) >= 2:
-        data = rows[1:]
+        data, start_line = rows[1:], 2
     else:
         roles = [("f", f) for f in ITEM_ORDER]
-        data = rows
-    n_inv = set()
-    n_ok = n_new = n_upd = n_cells = n_err = 0
-    for row in data:
+        data, start_line = rows, 1
+    out = []
+    for n, row in enumerate(data, start=start_line):
         if not row or not any(str(x).strip() for x in row):
             continue
         vals, cells, fvals = {}, [], {}
@@ -3472,84 +3528,215 @@ def h_items_import_post(c):
             if role[0] == "f":
                 vals[role[1]] = txt
             elif role[0] == "v":
-                fvals[role[1]] = txt
+                fvals[str(role[1])] = txt
             else:
                 try:
-                    cells.append((role[1][0], role[1][1], float(txt.replace(",", "").replace("٬", ""))))
+                    cells.append([role[1][0]["id"], role[1][1],
+                                  float(txt.replace(",", "").replace("٬", ""))])
                 except ValueError:
                     pass
-        if not vals and not cells and not fvals:
-            continue
+        rec = {"line": n, "vals": vals, "fvals": fvals, "cells": cells, "errors": []}
         try:
-            date = J.fmt(J.parse(vals.get("date", "")))
+            rec["date"] = J.fmt(J.parse(vals.get("date", "")))
         except Exception:
+            rec["date"] = ""
+            rec["errors"].append("تاریخ ندارد یا نادرست است")
+        rec["plate"] = (vals.get("plate") or "").strip()
+        rec["waybill_no"] = (vals.get("waybill_no") or "").strip()
+        rec["driver"] = vals.get("driver_name", "")
+        rec["wbw"] = fnum(vals.get("waybill_weight", "0"))
+        rec["pw"] = fnum(vals.get("product_weight", "0"))
+        if not rec["plate"]:
+            rec["errors"].append("شماره ترانزیت (پلاک) ندارد")
+        if rec["wbw"] <= 0 and rec["pw"] <= 0:
+            rec["errors"].append("وزن (بارنامه/محصولی) ندارد")
+        if rec["waybill_no"]:
+            rec["exists"] = q("SELECT id FROM items WHERE waybill_no=?", (rec["waybill_no"],), one=True) is not None
+        else:
+            rec["exists"] = False
+        rec["n_cells"] = len(cells)
+        out.append(rec)
+    return out
+
+
+def import_one_row(rec, user_id):
+    """یک سطر تأییدشده را ثبت (یا به‌روزرسانی) می‌کند."""
+    vals = rec["vals"]
+    fvals = {int(k): v for k, v in rec["fvals"].items()}
+    date = rec["date"]
+    prod = q("SELECT id FROM products WHERE name=?", (vals.get("product", ""),), one=True)
+    port = q("SELECT id FROM ports WHERE name=?", (vals.get("port", ""),), one=True)
+    owner = q("SELECT id FROM accounts WHERE name=?", (vals.get("cargo_owner", ""),), one=True)
+    inv = q("SELECT id,producer_account_id FROM invoices WHERE number=?",
+            (vals.get("invoice", ""),), one=True) if vals.get("invoice") else None
+    wb = rec["waybill_no"]
+    wbw = rec["wbw"]
+    pw = rec["pw"] or wbw
+    liters = fnum(vals.get("liters", "0")) or pw
+    item = q("SELECT * FROM items WHERE waybill_no=? AND waybill_no<>''", (wb,), one=True) if wb else None
+    if item:
+        iid = item["id"]
+        ex("""UPDATE items SET invoice_id=?, date=?, driver_name=?, driver_phone=?, plate=?,
+              product_id=?, port_id=?, cargo_owner_id=?, producer_account_id=?,
+              waybill_weight=?, product_weight=?, liters=?, origin=?, note=? WHERE id=?""",
+           (inv["id"] if inv else item["invoice_id"], date,
+            vals.get("driver_name", item["driver_name"] or ""),
+            vals.get("driver_phone", item["driver_phone"] or ""),
+            vals.get("plate", item["plate"] or ""),
+            prod["id"] if prod else item["product_id"],
+            port["id"] if port else item["port_id"],
+            owner["id"] if owner else item["cargo_owner_id"],
+            inv["producer_account_id"] if inv else item["producer_account_id"],
+            wbw, pw, liters,
+            vals.get("origin", item["origin"] or ""),
+            vals.get("note", item["note"] or ""), iid))
+        is_new = False
+    else:
+        iid = ex("""INSERT INTO items(invoice_id,date,waybill_no,driver_name,driver_phone,plate,
+                    product_id,port_id,cargo_owner_id,producer_account_id,waybill_weight,
+                    product_weight,liters,origin,note,created_by)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 (inv["id"] if inv else None, date, wb, vals.get("driver_name", ""),
+                  vals.get("driver_phone", ""), vals.get("plate", ""),
+                  prod["id"] if prod else None, port["id"] if port else None,
+                  owner["id"] if owner else None,
+                  inv["producer_account_id"] if inv else None,
+                  wbw, pw, liters, vals.get("origin", ""), vals.get("note", ""), user_id))
+        if not rec["cells"]:
+            calc.apply_costs(iid)
+        is_new = True
+    for fid, fval in fvals.items():
+        cur = q("SELECT id FROM item_field_values WHERE item_id=? AND field_id=?", (iid, fid), one=True)
+        if cur:
+            ex("UPDATE item_field_values SET value=? WHERE id=?", (fval, cur["id"]))
+        else:
+            ex("INSERT INTO item_field_values(item_id,field_id,value) VALUES(?,?,?)", (iid, fid, fval))
+    for ct_id, side, num in rec["cells"]:
+        ct = q("SELECT * FROM cost_types WHERE id=?", (ct_id,), one=True)
+        if ct:
+            set_cost_cell(iid, ct, side, num)
+    row = q("SELECT invoice_id FROM items WHERE id=?", (iid,), one=True)
+    return iid, (row["invoice_id"] if row else None), is_new
+
+
+def h_items_import_post(c):
+    """مرحله ۱: فایل خوانده می‌شود و «پیش‌نمایش» نشان داده می‌شود (بدون ثبت)."""
+    r = need(c.user, "item")
+    if r:
+        return r
+    raw = c.form.get("__file", b"") or c.form.get("csv", "")
+    if not (raw.strip() if isinstance(raw, str) else raw.strip()):
+        return msg_ok(c, "/items/import", "محتوایی برای پردازش نبود.")
+    try:
+        rows = sheet_rows(raw, "file.xlsx" if raw[:2] == b"PK" else "")
+    except RuntimeError as e:
+        return msg_ok(c, "/items/import", str(e))
+    if not rows:
+        return msg_ok(c, "/items/import", "فایل خالی بود.")
+    parsed = parse_import_rows(rows)
+    if not parsed:
+        return msg_ok(c, "/items/import", "هیچ سطری در فایل پیدا نشد.")
+    ex("DELETE FROM import_batches WHERE created_at < datetime('now','-1 day')")
+    token = secrets.token_hex(10)
+    ex("INSERT INTO import_batches(token,kind,payload) VALUES(?,?,?)",
+       (token, "items", json.dumps(parsed, ensure_ascii=False)))
+    return ("redirect", "/items/import/preview?t=" + token)
+
+
+def h_items_import_preview(c):
+    """مرحله ۲: پیش‌نمایش، انتخاب/رد کردن سطرها و تأیید نهایی."""
+    r = need(c.user, "item")
+    if r:
+        return r
+    token = c.query.get("t", "")
+    b = q("SELECT * FROM import_batches WHERE token=?", (token,), one=True)
+    if not b:
+        return ("html", layout(c.user, "پیش‌نمایش",
+                              '<div class="err">این فایل منقضی شده یا پیدا نشد؛ لطفاً دوباره بارگذاری کنید.</div>'
+                              '<div class="actions"><a class="btn" href="/items/import">بارگذاری دوباره</a></div>'))
+    rows = json.loads(b["payload"])
+    n_ok = sum(1 for x in rows if not x["errors"])
+    n_bad = len(rows) - n_ok
+    n_upd = sum(1 for x in rows if not x["errors"] and x["exists"])
+    tbl = []
+    for i, x in enumerate(rows):
+        good = not x["errors"]
+        st = ("<span class='pill g'>آماده</span>" if good else
+              "<span class='pill r'>رد شد</span>")
+        if good and x["exists"]:
+            st = "<span class='pill y'>به‌روزرسانی</span>"
+        tbl.append(dict(
+            chk='<input type="checkbox" name="sel" form="imp" value="%d" data-amt="0"%s%s>'
+                % (i, " checked" if good else "", "" if good else " disabled"),
+            line=x["line"], date=esc(x["date"] or "—"), wb=esc(x["waybill_no"] or "—"),
+            pl=esc(x["plate"] or "—"), drv=esc(x["driver"] or "—"),
+            w=money(x["wbw"]), pw=money(x["pw"]), cells=x["n_cells"],
+            st=st + ("" if good else '<div class="mut" style="font-size:11.5px">%s</div>'
+                     % esc("، ".join(x["errors"])))))
+    head = ('<div class="%s">%s تانکر در فایل شناسایی شد: %d سطر آماده ورود%s%s.</div>'
+            % ("ok" if n_ok else "err", money(len(rows)), n_ok,
+               ("، %d سطر برای تانکرهای موجود (به‌روزرسانی می‌شوند)" % n_upd) if n_upd else "",
+               ("، %d سطر رد شد (بدون پلاک/وزن یا تاریخ نادرست)" % n_bad) if n_bad else ""))
+    body = ('<h1>پیش‌نمایش ورود گروهی تانکرها</h1><div class="card">' + head +
+            '<p class="mut">هیچ چیزی هنوز ثبت نشده است. سطرهایی را که نمی‌خواهید وارد کنید، تیک‌شان را بردارید '
+            'و بعد «ورود» را بزنید. سطرهای ناقص (بدون پلاک یا وزن یا با تاریخ نادرست) خودکار غیرفعال‌اند.</p>'
+            '<form id="imp" method="post" action="/items/import/commit" class="actions bulkbar">'
+            '<input type="hidden" name="token" value="%s">'
+            '<button type="button" class="btn gray sm" onclick="return bkCheckAll(\'imp\', true)">انتخاب همه</button>'
+            '<button type="button" class="btn gray sm" onclick="return bkCheckAll(\'imp\', false)">هیچ‌کدام</button>'
+            '<span class="pill" data-count="imp" data-count-form="imp">…</span>'
+            '<button class="btn">ورود تانکرهای انتخاب‌شده</button>'
+            '<a class="btn gray" href="/items/import">فایل دیگر</a>'
+            '<a class="btn gray" href="/items">انصراف</a></form>'
+            % (esc(token),
+               ) + rows_to_table(tbl, [("chk", "", "", True), ("line", "سطر", "", True),
+                                       ("date", "تاریخ"), ("wb", "بارنامه"), ("pl", "ترانزیت"),
+                                       ("drv", "راننده"), ("w", "وزن بارنامه", "num"),
+                                       ("pw", "وزن محصولی", "num"), ("cells", "خانه هزینه", "num"),
+                                       ("st", "وضعیت", "", True)]) + "</div>")
+    return ("html", layout(c.user, "پیش‌نمایش ورود گروهی", body, "/items",
+                           crumbs=[("تانکرها", "/items"), ("ورود گروهی", "/items/import"),
+                                   ("پیش‌نمایش", None)]))
+
+
+def h_items_import_commit(c):
+    """مرحله ۳: ثبت سطرهای انتخاب‌شده."""
+    r = need(c.user, "item")
+    if r:
+        return r
+    token = c.g("token")
+    b = q("SELECT * FROM import_batches WHERE token=?", (token,), one=True)
+    if not b:
+        return msg_ok(c, "/items/import", "این فایل منقضی شد؛ دوباره بارگذاری کنید.")
+    rows = json.loads(b["payload"])
+    sel = [int(x) for x in c.form.get("sel", "").split(",") if x.strip().isdigit()]
+    if not sel:
+        return msg_ok(c, "/items/import/preview?t=" + token, "هیچ سطری انتخاب نشده بود.")
+    n_new = n_upd = n_cells = n_err = 0
+    touched = set()
+    for idx in sel:
+        if idx < 0 or idx >= len(rows):
+            continue
+        rec = rows[idx]
+        if rec["errors"]:
             n_err += 1
             continue
-        prod = q("SELECT id FROM products WHERE name=?", (vals.get("product", ""),), one=True)
-        port = q("SELECT id FROM ports WHERE name=?", (vals.get("port", ""),), one=True)
-        owner = q("SELECT id FROM accounts WHERE name=?", (vals.get("cargo_owner", ""),), one=True)
-        inv = q("SELECT id,producer_account_id FROM invoices WHERE number=?",
-                (vals.get("invoice", ""),), one=True) if vals.get("invoice") else None
-        wb = vals.get("waybill_no", "")
-        wbw = fnum(vals.get("waybill_weight", "0"))
-        pw = fnum(vals.get("product_weight", "0")) or wbw
-        liters = fnum(vals.get("liters", "0")) or pw
-        item = q("SELECT * FROM items WHERE waybill_no=? AND waybill_no<>''", (wb,), one=True) if wb else None
         try:
-            if item:
-                iid = item["id"]
-                ex("""UPDATE items SET invoice_id=?, date=?, driver_name=?, driver_phone=?, plate=?,
-                      product_id=?, port_id=?, cargo_owner_id=?, producer_account_id=?,
-                      waybill_weight=?, product_weight=?, liters=?, origin=?, note=? WHERE id=?""",
-                   (inv["id"] if inv else item["invoice_id"], date,
-                    vals.get("driver_name", item["driver_name"] or ""),
-                    vals.get("driver_phone", item["driver_phone"] or ""),
-                    vals.get("plate", item["plate"] or ""),
-                    prod["id"] if prod else item["product_id"],
-                    port["id"] if port else item["port_id"],
-                    owner["id"] if owner else item["cargo_owner_id"],
-                    inv["producer_account_id"] if inv else item["producer_account_id"],
-                    wbw, pw, liters,
-                    vals.get("origin", item["origin"] or ""),
-                    vals.get("note", item["note"] or ""), iid))
-                n_upd += 1
-            else:
-                iid = ex("""INSERT INTO items(invoice_id,date,waybill_no,driver_name,driver_phone,plate,
-                            product_id,port_id,cargo_owner_id,producer_account_id,waybill_weight,
-                            product_weight,liters,origin,note,created_by)
-                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                         (inv["id"] if inv else None, date, wb, vals.get("driver_name", ""),
-                          vals.get("driver_phone", ""), vals.get("plate", ""),
-                          prod["id"] if prod else None, port["id"] if port else None,
-                          owner["id"] if owner else None,
-                          inv["producer_account_id"] if inv else None,
-                          wbw, pw, liters, vals.get("origin", ""), vals.get("note", ""),
-                          c.user["id"]))
-                if not cells:
-                    calc.apply_costs(iid)      # هزینه‌های خودکار
+            iid, inv_id, is_new = import_one_row(rec, c.user["id"])
+            n_cells += len(rec["cells"]) + len(rec["fvals"])
+            if is_new:
                 n_new += 1
-            for fid, fval in fvals.items():
-                cur = q("SELECT id FROM item_field_values WHERE item_id=? AND field_id=?",
-                        (iid, fid), one=True)
-                if cur:
-                    ex("UPDATE item_field_values SET value=? WHERE id=?", (fval, cur["id"]))
-                else:
-                    ex("INSERT INTO item_field_values(item_id,field_id,value) VALUES(?,?,?)",
-                       (iid, fid, fval))
-                n_cells += 1
-            for ct, side, num in cells:
-                set_cost_cell(iid, ct, side, num)
-                n_cells += 1
-            it = q("SELECT invoice_id FROM items WHERE id=?", (iid,), one=True)
-            if it and it["invoice_id"]:
-                n_inv.add(it["invoice_id"])
-            n_ok += 1
+            else:
+                n_upd += 1
+            if inv_id:
+                touched.add(inv_id)
         except Exception:
             n_err += 1
-    for inv_id in n_inv:
+    for inv_id in touched:
         calc.recalc_invoice(inv_id)
-    return msg_ok(c, "/items", "%d تانکر پردازش شد (%d جدید، %d به‌روزرسانی) و %d خانه هزینه/مشخصات ثبت شد؛ "
-                             "%d سطر خطا داشت." % (n_ok, n_new, n_upd, n_cells, n_err))
+    ex("DELETE FROM import_batches WHERE token=?", (token,))
+    return msg_ok(c, "/items", "ورود انجام شد: %d تانکر جدید، %d به‌روزرسانی، %d خانه هزینه/مشخصات ثبت شد%s."
+                  % (n_new, n_upd, n_cells, ("، %d سطر رد شد" % n_err) if n_err else ""))
 
 
 # ---------------- تنظیمات فاکتور و سربرگ ----------------
@@ -4364,6 +4551,8 @@ ROUTES = [
     ("GET", r"^/invoices/(\d+)$", h_invoice_view),
     ("GET", r"^/items$", h_items), ("GET", r"^/items/new$", h_item_new),
     ("GET", r"^/items/import$", h_items_import), ("POST", r"^/items/import$", h_items_import_post),
+    ("GET", r"^/items/import/preview$", h_items_import_preview),
+    ("POST", r"^/items/import/commit$", h_items_import_commit),
     ("GET", r"^/items/costs/import$", h_costs_import), ("POST", r"^/items/costs/import$", h_costs_import_post),
     ("GET", r"^/items/costs/template\.csv$", h_costs_template),
     ("GET", r"^/items/costs/template\.xlsx$", h_costs_template_xlsx),

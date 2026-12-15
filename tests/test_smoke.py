@@ -94,6 +94,21 @@ def main():
           server.detect_roles(["شماره بارنامه"])[0] == ("f", "waybill_no"))
     check("عدد فارسی و جداکننده هزار پذیرفته می‌شود", server.fnum("۲۵٬۰۰۰") == 25000 and server.fnum("1,200") == 1200)
 
+    print("۷) پیش‌نمایش ورود گروهی و اعتبارسنجی")
+    rows = [
+        ["تاریخ", "شماره_بارنامه", "ترانزیت", "وزن_بارنامه", "وزن محصولی", "محصولی"],
+        ["1405/04/12", "P-1", "42AA111", "25000", "25050", "25000"],   # درست
+        ["", "", "", "", "", "12000"],                                  # سطر الکی: فقط هزینه
+        ["1405/04/12", "P-2", "", "25000", "25010", "25000"],           # بدون پلاک
+        ["1405/04/12", "P-3", "42AA333", "", "", "25000"],              # بدون وزن
+    ]
+    parsed = server.parse_import_rows(rows)
+    check("همه سطرهای پر شده شمرده می‌شوند (۳ سطر)", len(parsed) == 4, len(parsed))
+    check("سطر کامل تأیید می‌شود", parsed[0]["errors"] == [], parsed[0]["errors"])
+    check("سطر بدون پلاک/وزن (سطر الکی هزینه) رد می‌شود", len(parsed[1]["errors"]) >= 2, parsed[1]["errors"])
+    check("سطر بدون پلاک رد می‌شود", any("پلاک" in e for e in parsed[2]["errors"]), parsed[2]["errors"])
+    check("سطر بدون وزن رد می‌شود", any("وزن" in e for e in parsed[3]["errors"]), parsed[3]["errors"])
+
     print("۷) کاتالوگ مشخصات تانکر")
     seeds = [d["name"] for d in server.item_field_defs(active_only=False)]
     check("فیلد «پلیت ترانشیپ» در کاتالوگ موجود است", "پلیت ترانشیپ" in seeds, seeds)
