@@ -128,6 +128,18 @@ def main():
     ex("DELETE FROM item_costs WHERE item_id=?", (imp_id,))
     ex("DELETE FROM items WHERE id=?", (imp_id,))
 
+    inum = q("SELECT number FROM invoices WHERE id=?", (inv,), one=True)["number"]
+    rec2 = dict(rec)
+    rec2["vals"] = dict(rec["vals"], waybill_no="T-AUTO", invoice=inum,
+                        product=q("SELECT name FROM products LIMIT 1", one=True)["name"])
+    rec2["waybill_no"] = "T-AUTO"
+    rec2["cost_mode"] = False                       # یعنی تیک «محاسبه خودکار ستون‌های خالی» زده شده
+    auto_id, _, _ = server.import_one_row(rec2, 1)
+    check("با تیک «محاسبه خودکار»، ستون‌های خالی از قرارداد پر می‌شوند",
+          calc.item_totals(auto_id)["afn_customer"] > 0, calc.item_totals(auto_id))
+    ex("DELETE FROM item_costs WHERE item_id=?", (auto_id,))
+    ex("DELETE FROM items WHERE id=?", (auto_id,))
+
     print("۸) کاتالوگ مشخصات تانکر")
     seeds = [d["name"] for d in server.item_field_defs(active_only=False)]
     check("فیلد «پلیت ترانشیپ» در کاتالوگ موجود است", "پلیت ترانشیپ" in seeds, seeds)

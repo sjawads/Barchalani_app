@@ -218,6 +218,10 @@ p.extras{margin:4px 0 2px;font-size:12.5px;color:#0f172a;background:#f1f7f8;bord
 .actions.bulkbar{position:sticky;top:0;z-index:5;background:#fff;border:1px solid #e2e8f0;border-radius:10px;
   padding:8px 10px;margin:0 0 8px;box-shadow:0 2px 8px rgba(15,23,42,.05)}
 .actions.bulkbar .pill[data-count]{background:#f1f5f9;color:#0f172a;font-size:12px;padding:4px 10px;border-radius:8px}
+
+label.chk-inline{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#334155;
+  background:#f8fafc;border:1px solid #e2e8f0;border-radius:9px;padding:6px 10px;cursor:pointer}
+label.chk-inline input{margin:0}
 """
 
 NAV = [
@@ -3470,7 +3474,8 @@ def h_items_import(c):
             '<p class="mut">ستون‌های «کاتالوگ مشخصات تانکر» (مثل پلیت ترانشیپ) هم اگر با همان نام در '
             'سربرگ باشند شناسایی و در مشخصات تانکر ثبت می‌شوند.</p>'
             '<p class="mut">اگر فایل ستون هزینه داشته باشد، همان مقادیر فایل حاکم است و هر هزینه‌ای که '
-            'خانه‌اش خالی باشد <b>صفر</b> ثبت می‌شود (نه محاسبه خودکار). فقط وقتی فایل هیچ ستون هزینه‌ای '
+            'خانه‌اش خالی باشد <b>صفر</b> ثبت می‌شود (نه محاسبه خودکار). در صفحه پیش‌نمایش می‌توانید با یک تیک، '
+            'برای همان فایل «ستون‌های خالی خودکار محاسبه شوند» را انتخاب کنید. فقط وقتی فایل هیچ ستون هزینه‌ای '
             'نداشته باشد، هزینه‌ها خودکار محاسبه می‌شوند. اگر «شماره_بارنامه» از قبل موجود باشد، '
             'همان تانکر <b>به‌روزرسانی</b> می‌شود (تانکر تکراری ساخته نمی‌شود).</p>'
             '<div class="actions"><a class="btn gray" href="/items/template.xlsx">دانلود قالب اکسل (با هزینه‌ها)</a>'
@@ -3687,12 +3692,17 @@ def h_items_import_preview(c):
                ("، %d سطر رد شد (بدون پلاک/وزن یا تاریخ نادرست)" % n_bad) if n_bad else ""))
     body = ('<h1>پیش‌نمایش ورود گروهی تانکرها</h1><div class="card">' + head +
             '<p class="mut">هیچ چیزی هنوز ثبت نشده است. سطرهایی را که نمی‌خواهید وارد کنید، تیک‌شان را بردارید '
-            'و بعد «ورود» را بزنید. سطرهای ناقص (بدون پلاک یا وزن یا با تاریخ نادرست) خودکار غیرفعال‌اند.</p>'
+            'و بعد «ورود» را بزنید. سطرهای ناقص (بدون پلاک یا وزن یا با تاریخ نادرست) خودکار غیرفعال‌اند. '
+            'قاعده پیش‌فرض: هر ستون هزینه‌ای که در فایل خالی است <b>صفر</b> ثبت می‌شود؛ اگر می‌خواهید آن‌ها با '
+            'محاسبه خودکار پر شوند، تیک «ستون‌های خالی خودکار محاسبه شوند» را بزنید.</p>'
             '<form id="imp" method="post" action="/items/import/commit" class="actions bulkbar">'
             '<input type="hidden" name="token" value="%s">'
             '<button type="button" class="btn gray sm" onclick="return bkCheckAll(\'imp\', true)">انتخاب همه</button>'
             '<button type="button" class="btn gray sm" onclick="return bkCheckAll(\'imp\', false)">هیچ‌کدام</button>'
             '<span class="pill" data-count="imp" data-count-form="imp">…</span>'
+            '<label class="chk-inline" title="پیش‌فرض: خالی = صفر">'
+            '<input type="checkbox" name="autofill" value="1" style="width:auto"> '
+            'ستون‌های خالی خودکار محاسبه شوند</label>'
             '<button class="btn">ورود تانکرهای انتخاب‌شده</button>'
             '<a class="btn gray" href="/items/import">فایل دیگر</a>'
             '<a class="btn gray" href="/items">انصراف</a></form>'
@@ -3720,12 +3730,15 @@ def h_items_import_commit(c):
     sel = [int(x) for x in c.form.get("sel", "").split(",") if x.strip().isdigit()]
     if not sel:
         return msg_ok(c, "/items/import/preview?t=" + token, "هیچ سطری انتخاب نشده بود.")
+    autofill = c.g("autofill") == "1"     # پیش‌فرض: خالی = صفر
     n_new = n_upd = n_cells = n_err = 0
     touched = set()
     for idx in sel:
         if idx < 0 or idx >= len(rows):
             continue
-        rec = rows[idx]
+        rec = dict(rows[idx])
+        if autofill:
+            rec["cost_mode"] = False          # ستون‌های خالی با محاسبه خودکار پر شوند
         if rec["errors"]:
             n_err += 1
             continue
@@ -3743,8 +3756,10 @@ def h_items_import_commit(c):
     for inv_id in touched:
         calc.recalc_invoice(inv_id)
     ex("DELETE FROM import_batches WHERE token=?", (token,))
-    return msg_ok(c, "/items", "ورود انجام شد: %d تانکر جدید، %d به‌روزرسانی، %d خانه هزینه/مشخصات ثبت شد%s."
-                  % (n_new, n_upd, n_cells, ("، %d سطر رد شد" % n_err) if n_err else ""))
+    return msg_ok(c, "/items", "ورود انجام شد: %d تانکر جدید، %d به‌روزرسانی، %d خانه هزینه/مشخصات ثبت شد%s. "
+                             "ستون‌های خالی: %s."
+                  % (n_new, n_upd, n_cells, ("، %d سطر رد شد" % n_err) if n_err else "",
+                     "محاسبه خودکار" if autofill else "صفر"))
 
 
 # ---------------- تنظیمات فاکتور و سربرگ ----------------
