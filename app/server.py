@@ -84,7 +84,7 @@ FONT_CSS = """
 CSS = FONT_CSS + """
 :root{--bg:#0f172a;--card:#ffffff;--line:#e2e8f0;--ink:#1e293b;--mut:#64748b;--acc:#0d6b7a;--acc2:#0f766e;--warn:#b45309;--bad:#b91c1c}
 *{box-sizing:border-box}
-body{margin:0;font-family:Vazirmatn,Tahoma,"Segoe UI",sans-serif;background:#f1f5f9;color:var(--ink);direction:rtl;font-size:13.6px;line-height:1.85;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;font-feature-settings:"ss01" on}
+body{margin:0;font-family:Vazirmatn,Tahoma,"Segoe UI",sans-serif;background:#f1f5f9;color:var(--ink);direction:rtl;font-size:13.6px;line-height:1.85;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;font-feature-settings:"ss01" 0,"ss02" 0;font-variant-numeric:normal}
 a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
 header{background:linear-gradient(90deg,#0d6b7a,#0f766e);color:#fff;padding:10px 18px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;position:sticky;top:0;z-index:40;box-shadow:0 2px 10px #0f172a22}
 header .brand{font-weight:700;font-size:16.5px;letter-spacing:-.2px;white-space:nowrap}
@@ -250,6 +250,8 @@ NAV = [
 
 PRINT_REPORT_CSS = FONT_CSS + """
 @page{size:A4 landscape;margin:12mm}
+/* ارقام لاتین (خاموش کردن فرم فارسی ارقام در فونت) */
+*{font-feature-settings:"ss01" 0,"ss02" 0;font-variant-numeric:normal}
 body.printing{background:#fff}
 body.printing header,body.printing nav{display:none}
 body.printing main{padding:0;max-width:none}
@@ -465,6 +467,18 @@ APP_JS = r"""
     document.addEventListener('scroll', function () { if (active === api) place(); }, true);
   }
 
+  // ساخت آدرس گزارش با پرچم print یا xlsx (بدون new URL)
+  window.bkRep = function (mode) {
+    var other = (mode === 'print') ? 'xlsx' : 'print';
+    var qs = location.search.replace(/^\?/, '').split('&').filter(function (p) {
+      if (!p) return false;
+      var k = p.split('=')[0];
+      return k !== mode && k !== other;
+    });
+    qs.push(mode + '=1');
+    return location.pathname + '?' + qs.join('&');
+  };
+
   window.bkCheckAll = function (formId, on) {
     var boxes = document.querySelectorAll('input[type=checkbox][form="' + formId + '"]');
     Array.prototype.forEach.call(boxes, function (c) {
@@ -517,6 +531,23 @@ APP_JS = r"""
     return n;
   };
 
+  function bindMoney() {
+    Array.prototype.forEach.call(document.querySelectorAll('input[inputmode="decimal"]'), function (inp) {
+      if (inp.getAttribute('data-money') === '1') return;
+      inp.setAttribute('data-money', '1');
+      var fmtNow = function () {
+        var raw = (inp.value || '').replace(/,/g, '').replace(/[^0-9.\-]/g, '');
+        if (raw === '' || raw === '-' || raw === '.') { inp.value = raw; return; }
+        var parts = raw.split('.');
+        var w0 = parts[0].replace(/^-/, '').replace(/^0+(?=\d)/, '');
+        var whole = (parts[0].charAt(0) === '-' ? '-' : '') + w0.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+        inp.value = parts.length > 1 ? whole + '.' + parts[1].slice(0, 3) : whole;
+      };
+      inp.addEventListener('input', fmtNow);
+      fmtNow();
+    });
+  }
+
   function bindChecks() {
     var boxes = document.querySelectorAll('input[type=checkbox][form]');
     Array.prototype.forEach.call(boxes, function (c) {
@@ -531,6 +562,7 @@ APP_JS = r"""
 
   function init() {
     bindChecks();
+    bindMoney();
     Array.prototype.forEach.call(document.querySelectorAll('select'), function (s) {
       if (s.getAttribute('data-plain') === '1') return;
       if (s.parentNode && s.parentNode.className === 'ss') return;
@@ -728,12 +760,11 @@ def layout(user, title, body, active=None, msg=None, err=None, p=False, crumbs=N
         tail = ('<div class="pfoot">%s</div>' % esc(st.get("footer_text", "")))
     else:
         if user and active == "/reports":
-            body = ('<div class="noprint actions"><button class="btn gray" onclick="var u=new URL(location.href);'
-                    'u.searchParams.set(\'print\',\'1\');u.searchParams.delete(\'xlsx\');location.href=u;">'
-                    'چاپ / PDF این گزارش</button>'
-                    '<button class="btn gray" onclick="var u=new URL(location.href);'
-                    'u.searchParams.set(\'xlsx\',\'1\');u.searchParams.delete(\'print\');location.href=u;">'
-                    'دانلود اکسل این گزارش</button></div>'
+            body = ('<div class="noprint actions">'
+                    '<a class="btn gray" href="#" onclick="location.href=bkRep(\'print\');return false;">'
+                    'چاپ / PDF این گزارش</a>'
+                    '<a class="btn gray" href="#" onclick="location.href=bkRep(\'xlsx\');return false;">'
+                    'دانلود اکسل این گزارش</a></div>'
                     + body)
         tail = ''
     script = "" if p else "<script>" + APP_JS + "</script>"
@@ -774,7 +805,7 @@ def num(name, label, value=0, req=False, hint="", step="any"):
 
 
 def datef(name, label, value=None, req=True):
-    return txt(name, label, J.fmt(value or J.today_j()), req, "text", "قالب: ۱۴۰۵/۰۳/۱۱")
+    return txt(name, label, J.fmt(value or J.today_j()), req, "text", "قالب: 1405/03/11")
 
 
 def sel(name, label, options, value=None, req=False, hint=""):
@@ -1043,7 +1074,7 @@ def h_dash(c):
             + '<div class="card" style="margin-top:16px">' + quick + '</div>'
             + '<div class="grid" style="grid-template-columns:1fr 1fr;margin-top:16px">'
               '<div class="card"><h2>مفاد ماهانه — سال مالی %d (افغانی)</h2>' % fy + chart1 + '</div>'
-              '<div class="card"><h2>۵ مشتری بزرگ — سال مالی %d</h2>' % fy + chart2 + '</div>'
+              '<div class="card"><h2>5 مشتری بزرگ — سال مالی %d</h2>' % fy + chart2 + '</div>'
             + '</div>'
             + '<h2>آخرین فاکتورها</h2>' + tbl)
     return ("html", layout(u, "داشبورد", body, "/", c.query.get("msg")))
@@ -1182,8 +1213,8 @@ def account_balance(aid):
 
 
 # ---------------- کالاها ----------------
-PROD_FIELDS = [("coef_product", "ضریب محصول"), ("coef_60", "ضریب فیصدی ۶۰ پول / جنسی"),
-               ("coef_20", "ضریب فیصدی ۲۰ پول"), ("coef_qc", "ضریب کنترل کیفیت"),
+PROD_FIELDS = [("coef_product", "ضریب محصول"), ("coef_60", "ضریب فیصدی 60 پول / جنسی"),
+               ("coef_20", "ضریب فیصدی 20 پول"), ("coef_qc", "ضریب کنترل کیفیت"),
                ("coef_transport", "ضریب ترانسپورت"), ("customs_price", "قیمت بار در گمرک"),
                ("customs_rate", "نرخ ارز گمرک"), ("market_price", "قیمت بار در بازار")]
 
@@ -1199,7 +1230,7 @@ def h_products(c):
                          tr=p["coef_transport"], mk=money(p["market_price"]),
                          act='<a class="btn sm gray" href="/products/edit/%d">ویرایش</a>' % p["id"]))
     body = ('<h1>کالاها و ضرایب تعرفه</h1>' + rows_to_table(
-        rows, [("name", "کالا"), ("f60", "ضریب ۶۰ پول", "num"), ("f20", "ضریب ۲۰ پول", "num"),
+        rows, [("name", "کالا"), ("f60", "ضریب 60 پول", "num"), ("f20", "ضریب 20 پول", "num"),
                ("qc", "ضریب کنترل کیفیت", "num"), ("tr", "ضریب ترانسپورت", "num"),
                ("mk", "قیمت بازار", "num"), ("act", "", "", True)])
         + '<div class="actions"><a class="btn" href="/products/new">کالای جدید</a></div>')
@@ -1336,14 +1367,14 @@ def h_license_save(c):
 
 # ---------------- کاتالوگ هزینه ----------------
 RULES = {"manual": "دستی (کاربر ثبت می‌کند)", "product_coef": "وزن × ضریب محصول",
-         "fawaed": "لیتراژ × ۲ + ۱۲۵۰", "fnm60cash": "فیصدی ۶۰ پول (نقدی)",
-         "fnm20": "وزن × ضریب ۲۰ پول", "physical": "فیصدی جنسی (کیلو)",
+         "fawaed": "لیتراژ × 2 + 1250", "fnm60cash": "فیصدی 60 پول (نقدی)",
+         "fnm20": "وزن × ضریب 20 پول", "physical": "فیصدی جنسی (کیلو)",
          "qc": "وزن × ضریب کنترل کیفیت × نرخ ارز", "dozbolagh": "دوزبلاغ بندر",
          "transport": "وزن × ضریب ترانسپورت", "freight_afn": "وزن × کرایه افغانی فی کیلو",
          "freight_usd": "وزن × کرایه دالری فی کیلو", "license_kg": "وزن × کمیسیون جواز فی کیلو",
          "contract_afn": "کمیسیون بارچالان (قرارداد)", "contract_afn_misc": "متفرقه افغانی قرارداد",
-         "contract_usd": "متفرقه دالری قرارداد", "sarraf": "مجموع هزینه افغانی × ضریب صراف ÷ ۱۰۰۰۰۰",
-         "per_ton_usd": "فی تن دالاری × (وزن÷۱۰۰۰)", "per_ton_afn": "فی تن افغانی × (وزن÷۱۰۰۰)"}
+         "contract_usd": "متفرقه دالری قرارداد", "sarraf": "مجموع هزینه افغانی × ضریب صراف ÷ 100000",
+         "per_ton_usd": "فی تن دالاری × (وزن÷1000)", "per_ton_afn": "فی تن افغانی × (وزن÷1000)"}
 
 
 def h_cost_types(c):
@@ -1671,20 +1702,27 @@ def h_invoice_view(c, iid):
     if not inv:
         return ("html", layout(u, "یافت نشد", '<div class="err">فاکتور وجود ندارد.</div>'))
     items = q("SELECT * FROM items WHERE invoice_id=? ORDER BY id", (inv["id"],))
+    inv_con = q("SELECT * FROM contracts WHERE id=?", (inv["contract_id"],), one=True) if inv["contract_id"] else None
+    usd_mode = bool(inv_con and inv_con["calc_type"] in calc.CUSTOMER_USD_MODES)
     irows = []
     for it in items:
         t = calc.item_totals(it["id"])
+        afn_val = t["afn_customer_raw"] if usd_mode else t["afn_customer"]
         irows.append(dict(id=it["id"], date=it["date"], plate=esc(it["plate"]), driver=esc(it["driver_name"]),
                           prod=esc(prod_name(it["product_id"])), wb=money(it["waybill_weight"]),
                           w=money(it["product_weight"]), lit=money(it["liters"]),
-                          afn=money(t["afn_customer"]), usd=money(t["usd_customer"]),
+                          afn=money(afn_val), usd=money(t["usd_customer"]),
+                          rate=money(t["rate"]) if usd_mode and t["rate"] else "—",
                           ph=money(t["phys_kg"]),
                           link='<a href="/items/%d">%s</a>' % (it["id"], esc(it["waybill_no"] or it["id"]))))
-    tbl = rows_to_table(irows, [("link", "بارنامه", "", True), ("date", "تاریخ"), ("plate", "ترانزیت"),
-                                ("driver", "راننده"), ("prod", "نوع بار"), ("wb", "وزن بارنامه", "num"),
-                                ("w", "وزن محصولی", "num"), ("lit", "لیتراژ", "num"),
-                                ("afn", "هزینه مشتری", "num"), ("usd", "دالری", "num"),
-                                ("ph", "جنسی (کیلو)", "num")], empty="تانکری به این فاکتور وصل نیست.")
+    icols = [("link", "بارنامه", "", True), ("date", "تاریخ"), ("plate", "ترانزیت"),
+             ("driver", "راننده"), ("prod", "نوع بار"), ("wb", "وزن بارنامه", "num"),
+             ("w", "وزن محصولی", "num"), ("lit", "لیتراژ", "num"),
+             ("afn", "هزینه مشتری (افغانی)", "num")]
+    if usd_mode:
+        icols.append(("rate", "نرخ ارز", "num"))
+    icols += [("usd", "دالری", "num"), ("ph", "جنسی (کیلو)", "num")]
+    tbl = rows_to_table(irows, icols, empty="تانکری به این فاکتور وصل نیست.")
     head = ('<div class="grid">'
             '<div class="kpi"><span class="mut">تعداد تانکر</span><b>%s</b></div>'
             '<div class="kpi"><span class="mut">وزن محصولی (کیلو)</span><b>%s</b></div>'
@@ -2172,10 +2210,10 @@ def h_items(c):
     datebar = ('<form method="get" class="actions" style="margin:0 0 8px">'
                '<input type="hidden" name="%s" value="1">'
                '<span class="mut">از تاریخ</span>'
-               '<input name="from" value="%s" placeholder="۱۴۰۵/۰۱/۰۱" style="width:120px" '
+               '<input name="from" value="%s" placeholder="1405/01/01" style="width:120px" '
                'inputmode="numeric" autocomplete="off">'
                '<span class="mut">تا تاریخ</span>'
-               '<input name="to" value="%s" placeholder="۱۴۰۵/۱۲/۲۹" style="width:120px" '
+               '<input name="to" value="%s" placeholder="1405/12/29" style="width:120px" '
                'inputmode="numeric" autocomplete="off">'
                '<button class="btn sm">فیلتر تاریخ</button>'
                '%s</form>'
@@ -2242,15 +2280,13 @@ def item_form(it=None, invoice_id=None):
     fields += [
         num("waybill_weight", "وزن بارنامه (کیلو)", it.get("waybill_weight", 0), True),
         num("product_weight", "وزن محصولی (کیلو)", it.get("product_weight", 0), True,
-            hint="۲۵۰۰۰ کیلو = ۲۵.۰۰۰ تن"),
+            hint="25000 کیلو = 25.000 تن"),
         num("liters", "لیتراژ", it.get("liters", 0), hint="خالی = برابر وزن"),
         txt("origin", "مبدا", it.get("origin", "")),
         num("usd_rate", "نرخ ارز روز (افغانی/دالر)", it.get("usd_rate", 0),
             hint="خالی = از جدول نرخ ارز همان روز"),
-        chk("cargo_is_customer", "بار مال مشتری است (اختلاف وزن حساب نمی‌شود)",
-            bool(it.get("cargo_is_customer", 1))),
-        chk("charge_on_waybill", "همه هزینه‌ها روی وزن بارنامه محاسبه شود",
-            bool(it.get("charge_on_waybill", 0))),
+        chk("use_product_weight", "محاسبه همه هزینه‌ها از روی وزن محصولی (پیش‌فرض)",
+            not bool(it.get("charge_on_waybill", 0))),
         txt("note", "شرح", it.get("note", "")),
     ]
     extras = extra_fields_form(it.get("id"))
@@ -2304,11 +2340,16 @@ def h_item_save(c):
             if not cargo and row["contract_id"]:
                 con = q("SELECT party_account_id FROM contracts WHERE id=?", (row["contract_id"],), one=True)
                 cargo = con["party_account_id"] if con else None
+    charge_wb = 0 if c.g("use_product_weight") else 1
+    cargo_flag = 1
+    if c.gi("id"):
+        old_it = q("SELECT cargo_is_customer FROM items WHERE id=?", (c.gi("id"),), one=True)
+        cargo_flag = int(old_it["cargo_is_customer"] or 0) if old_it else 1
     args = (inv_id, d, c.g("inquiry_no"), c.g("waybill_no"), c.g("driver_name"), c.g("driver_phone"),
             c.g("plate"), c.gi("product_id") or None, c.gi("port_id") or None, c.gi("license_id") or None,
             cargo, prod, c.gf("waybill_weight"), c.gf("product_weight"),
-            c.gf("liters"), c.g("origin"), 1 if c.g("cargo_is_customer") else 0,
-            1 if c.g("charge_on_waybill") else 0, c.gf("usd_rate"), c.g("note"))
+            c.gf("liters"), c.g("origin"), cargo_flag,
+            charge_wb, c.gf("usd_rate"), c.g("note"))
     if c.gi("id"):
         old_inv = item_invoice(c.gi("id"))
         ex("""UPDATE items SET invoice_id=?,date=?,inquiry_no=?,waybill_no=?,driver_name=?,driver_phone=?,
@@ -2359,12 +2400,14 @@ def h_item_view(c, iid):
             ("وزن بارنامه (کیلو)", money(it["waybill_weight"])),
             ("وزن محصولی (کیلو)", money(it["product_weight"])),
             ("لیتراژ", money(it["liters"])),
-            ("مبنای هزینه", "وزن بارنامه" if it["charge_on_waybill"] else "وزن محصولی"),
+            ("مبنای هزینه", "وزن بارنامه" if it["charge_on_waybill"] else "وزن محصولی (پیش‌فرض)"),
             ("هزینه مشتری (افغانی)", money(t["afn_customer"])),
             ("هزینه مشتری (دالری)", money(t["usd_customer"])),
             ("هزینه محصول‌کننده (افغانی)", money(t["afn_producer"])),
             ("بدهی جنسی", "%s کیلو" % money(t["phys_kg"])),
-        ]) + "</div>"
+        ] + ([("نرخ ارز این تانکر", money(t["rate"])),
+              ("معادل دالری هزینه‌های افغانی", money(t["usd_equiv"]))]
+             if t["rate"] and t["afn_customer_raw"] else [])) + "</div>"
 
     costs = q("""SELECT ic.*, ct.name, ct.currency, ct.is_auto FROM item_costs ic
                  JOIN cost_types ct ON ct.id=ic.cost_type_id WHERE ic.item_id=? ORDER BY ct.sort, ic.id""",
@@ -2381,7 +2424,7 @@ def h_item_view(c, iid):
         for v, uu in ((tot_afn, "افغانی"), (tot_usd, "دالر"), (tot_kg, "کیلو")):
             if abs(v) > 0.0001:
                 parts.append("%s %s" % (money(v), uu))
-        sumtxt = "جمع: " + " | ".join(parts) if parts else "جمع: ۰"
+        sumtxt = "جمع: " + " | ".join(parts) if parts else "جمع: 0"
         if not rows:
             return ('<div class="costbox"><h3>%s <span data-live>%s</span></h3>'
                     '<p class="mut" style="padding:9px;margin:0">ردیفی نیست.</p></div>' % (esc(title), sumtxt))
@@ -2704,14 +2747,14 @@ def contract_form(ct=None):
         txt("name", "نام قرارداد", ct.get("name", ""), True),
         sel("party_account_id", "طرف قرارداد", account_options(["customer"]), ct.get("party_account_id"), True),
         sel("calc_type", "نوع محاسبه", list(CALC_TYPES.items()), ct.get("calc_type", "by_cost"), True,
-            "۱) به اساس هزینه  ۲) فی تن  ۳) تبدیل به دالر به نرخ روز"),
+            "1) به اساس هزینه  2) فی تن  3) تبدیل به دالر به نرخ روز"),
         num("cost_per_ton_usd", "هزینه فی تن (دالری)", ct.get("cost_per_ton_usd", 0)),
         num("cost_per_ton_afn", "هزینه فی تن (افغانی)", ct.get("cost_per_ton_afn", 0)),
         num("freight_afn_per_kg", "کرایه افغانی فی کیلو", ct.get("freight_afn_per_kg", 0)),
         num("freight_usd_per_kg", "کرایه دالری فی کیلو", ct.get("freight_usd_per_kg", 0)),
         num("license_comm_per_kg", "کمیسیون جواز فی کیلو", ct.get("license_comm_per_kg", 0)),
         num("barchalan_comm", "کمیسیون بارچالان", ct.get("barchalan_comm", 0)),
-        num("sarraf_comm", "کمیسیون صراف (فی ۱۰۰٬۰۰۰ افغانی)", ct.get("sarraf_comm", 0)),
+        num("sarraf_comm", "کمیسیون صراف (فی 100,000 افغانی)", ct.get("sarraf_comm", 0)),
         num("misc_afn", "متفرقه افغانی", ct.get("misc_afn", 0)),
         num("misc_usd", "متفرقه دالری", ct.get("misc_usd", 0)),
         num("escort", "اسکورت (پیش‌فرض)", ct.get("escort", 0)),
@@ -2854,7 +2897,8 @@ def h_journal_new(c):
                 txt("note", "شرح"),
                 sel("debit_account_id", "حساب بدهکار", account_options(), c.query.get("debit"), True),
                 sel("credit_account_id", "حساب بستانکار", account_options(), c.query.get("credit"), True),
-                num("amount_afn", "مبلغ افغانی"), num("amount_usd", "مبلغ دالری"),
+                txt("amount_afn", "مبلغ افغانی", "", False, "text", "", 'inputmode="decimal"'),
+                txt("amount_usd", "مبلغ دالری", "", False, "text", "", 'inputmode="decimal"'),
                 sel("contract_id", "قرارداد", con_opts, c.query.get("contract_id")),
                 sel("invoice_id", "فاکتور", inv_opts, c.query.get("invoice_id")),
             ]))
@@ -2925,7 +2969,7 @@ def h_rates(c):
         return ("redirect", "/login")
     rows = [dict(date=r["date"], rate=money(r["usd_afn"])) for r in
             q("SELECT * FROM exchange_rates ORDER BY date DESC LIMIT 100")]
-    body = ('<h1>نرخ ارز روز</h1>' + rows_to_table(rows, [("date", "تاریخ"), ("rate", "افغانی به ازای ۱ دالر", "num")])
+    body = ('<h1>نرخ ارز روز</h1>' + rows_to_table(rows, [("date", "تاریخ"), ("rate", "افغانی به ازای 1 دالر", "num")])
             + ('<div class="card"><h2>ثبت/ویرایش نرخ</h2>'
                + frm("/rates/save", [datef("date", "تاریخ"), num("usd_afn", "نرخ (افغانی)")], "ثبت نرخ") + "</div>"
                if can(u, "invoice") else ""))
@@ -3055,7 +3099,8 @@ def h_rep_account(c):
                         bal="%s / %s" % (money(bal_a), money(bal_u))))
     body = ('<h1>گزارش حساب «%s» <span class="pill">%s</span></h1>'
             '<div class="card"><form method="get" class="actions">'
-            '<select name="account_id" style="width:auto">%s</select><button class="btn">نمایش</button></form></div>'
+            '<select name="account_id" style="width:auto" onchange="this.form.submit()">%s</select>'
+            '<noscript><button class="btn">نمایش</button></noscript></form></div>'
             % (esc(acc["name"]), esc(ACC_TYPE.get(acc["type"], acc["type"])),
                "".join('<option value="%d"%s>%s</option>' % (i, " selected" if i == aid else "", esc(n))
                        for i, n in opts))
@@ -3090,7 +3135,7 @@ def h_rep_oil(c):
                              d=money(debit), c=money(credit), r=money(debit2),
                              bal=money(debit - credit)))
     body = ('<h1>گزارش بدهی جنسی (فیصدی مواد نفت)</h1>'
-            '<p class="mut">بدهی جنسی از فاکتورها (وزن × ضریب ۶۰ پول) ساخته می‌شود؛ رسیدات جنسی آن را '
+            '<p class="mut">بدهی جنسی از فاکتورها (وزن × ضریب 60 پول) ساخته می‌شود؛ رسیدات جنسی آن را '
             'کم می‌کند. حساب = مشتری که باید جنس بدهد. برای دیدن ریز هر حساب روی نامش کلیک کنید '
             '(صورت‌حساب جنسی).</p>'
             + rows_to_table(rows, [("name", "حساب"), ("type", "نوع"), ("d", "جنسی بدهکار (کیلو)", "num"),
@@ -3158,9 +3203,9 @@ def h_rep_oil_statement(c):
     body = ('<h1>صورت‌حساب جنسی «%s» <span class="pill">%s</span></h1>'
             '<p class="mut">همه بدهی‌های جنسی بابت فاکتورها و همه رسیدهای جنسی همین حساب، یک‌جا با مانده.</p>'
             '<div class="card"><form method="get" class="actions">'
-            '<select name="account_id" style="width:auto">%s</select>'
-            '<input name="from" value="%s" placeholder="از ۱۴۰۵/۰۱/۰۱" style="width:130px" autocomplete="off">'
-            '<input name="to" value="%s" placeholder="تا ۱۴۰۵/۱۲/۲۹" style="width:130px" autocomplete="off">'
+            '<select name="account_id" style="width:auto" onchange="this.form.submit()">%s</select>'
+            '<input name="from" value="%s" placeholder="از 1405/01/01" style="width:130px" autocomplete="off">'
+            '<input name="to" value="%s" placeholder="تا 1405/12/29" style="width:130px" autocomplete="off">'
             '<button class="btn">نمایش</button>'
             '<a class="btn gray" href="?account_id=%d">حذف فیلتر تاریخ</a>'
             '<a class="btn gray" href="/reports/oil">فهرست همه حساب‌ها</a>'
@@ -3385,16 +3430,16 @@ def h_rep_compare(c):
                          pct=pct(a, b)))
     body = ('<h1>مقایسه دو دوره</h1>'
             '<div class="card"><form method="get" class="form-grid">'
-            + period_box("دوره ۱ (پایه)", "p1", p1)
-            + period_box("دوره ۲ (مقایسه)", "p2", p2)
+            + period_box("دوره 1 (پایه)", "p1", p1)
+            + period_box("دوره 2 (مقایسه)", "p2", p2)
             + '<div class="actions"><button class="btn">مقایسه</button>'
-              '<span class="mut">دوره ۱: %s تا %s &nbsp;|&nbsp; دوره ۲: %s تا %s</span>'
+              '<span class="mut">دوره 1: %s تا %s &nbsp;|&nbsp; دوره 2: %s تا %s</span>'
               '</div></form></div>'
             % (esc(r1[0]), esc(r1[1]), esc(r2[0]), esc(r2[1]))
-            + rows_to_table(rows, [("name", "شاخص"), ("p1", "دوره ۱ (پایه)", "num"),
-                                   ("p2", "دوره ۲", "num"), ("diff", "تفاوت (۱ − ۲)", "num", True),
+            + rows_to_table(rows, [("name", "شاخص"), ("p1", "دوره 1 (پایه)", "num"),
+                                   ("p2", "دوره 2", "num"), ("diff", "تفاوت (1 − 2)", "num", True),
                                    ("pct", "درصد تغییر", "num")])
-            + '<p class="mut">درصد تغییر نسبت به دوره ۱ (پایه) حساب می‌شود. رنگ سبز = افزایش، قرمز = کاهش.</p>')
+            + '<p class="mut">درصد تغییر نسبت به دوره 1 (پایه) حساب می‌شود. رنگ سبز = افزایش، قرمز = کاهش.</p>')
     return ("html", layout(u, "مقایسه دو دوره", body, "/reports", p=bool(c.query.get("print"))))
 
 
@@ -3846,6 +3891,7 @@ def parse_import_rows(rows):
         roles = [("f", f) for f in ITEM_ORDER]
         data, start_line = rows, 1
     cost_mode = any(r and r[0] == "c" for r in roles)   # فایل ستون هزینه دارد؟
+    file_costs = [(r[1][0]["id"], r[1][1]) for r in roles if r and r[0] == "c"]  # ستون‌های هزینه موجود در فایل
     out = []
     for n, row in enumerate(data, start=start_line):
         if not row or not any(str(x).strip() for x in row):
@@ -3868,7 +3914,7 @@ def parse_import_rows(rows):
                 except ValueError:
                     pass
         rec = {"line": n, "vals": vals, "fvals": fvals, "cells": cells, "errors": [],
-               "cost_mode": cost_mode}
+               "cost_mode": cost_mode, "file_costs": file_costs}
         try:
             rec["date"] = J.fmt(J.parse(vals.get("date", "")))
         except Exception:
@@ -3938,10 +3984,17 @@ def import_one_row(rec, user_id):
         calc.apply_costs(iid)          # ساخت کامل ردیف‌های هزینه
         is_new = True
     if rec.get("cost_mode"):
-        # فایل ستون هزینه دارد ⇒ هر هزینه‌ای که در فایل خالی بوده «صفر» ثبت می‌شود
-        # (دستی، تا بازمحاسبه خودکار بعدی آن را با مقدار پیش‌فرض پر نکند)
-        ex("""UPDATE item_costs SET amount_afn=0, amount_usd=0, qty_kg=0, manual=1
-              WHERE item_id=?""", (iid,))
+        # فقط ستون‌های هزینه‌ای که در فایل وجود دارند و خالی مانده‌اند صفر می‌شوند؛
+        # بقیه هزینه‌ها (که ستونشان در فایل نیست) مثل قبل خودکار محاسبه می‌شوند.
+        for ct_id, side in (rec.get("file_costs") or []):
+            cur = q("SELECT id FROM item_costs WHERE item_id=? AND cost_type_id=? AND side=?",
+                    (iid, ct_id, side), one=True)
+            if cur:
+                ex("""UPDATE item_costs SET amount_afn=0, amount_usd=0, qty_kg=0, manual=1
+                      WHERE id=?""", (cur["id"],))
+            else:
+                ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual)
+                      VALUES(?,?,?,0,0,0,1)""", (iid, ct_id, side))
     for fid, fval in fvals.items():
         cur = q("SELECT id FROM item_field_values WHERE item_id=? AND field_id=?", (iid, fid), one=True)
         if cur:
@@ -3957,7 +4010,7 @@ def import_one_row(rec, user_id):
 
 
 def h_items_import_post(c):
-    """مرحله ۱: فایل خوانده می‌شود و «پیش‌نمایش» نشان داده می‌شود (بدون ثبت)."""
+    """مرحله 1: فایل خوانده می‌شود و «پیش‌نمایش» نشان داده می‌شود (بدون ثبت)."""
     r = need(c.user, "item")
     if r:
         return r
@@ -3981,7 +4034,7 @@ def h_items_import_post(c):
 
 
 def h_items_import_preview(c):
-    """مرحله ۲: پیش‌نمایش، انتخاب/رد کردن سطرها و تأیید نهایی."""
+    """مرحله 2: پیش‌نمایش، انتخاب/رد کردن سطرها و تأیید نهایی."""
     r = need(c.user, "item")
     if r:
         return r
@@ -4042,7 +4095,7 @@ def h_items_import_preview(c):
 
 
 def h_items_import_commit(c):
-    """مرحله ۳: ثبت سطرهای انتخاب‌شده."""
+    """مرحله 3: ثبت سطرهای انتخاب‌شده."""
     r = need(c.user, "item")
     if r:
         return r
@@ -4178,7 +4231,7 @@ def h_settings(c):
             '<a class="btn gray" href="/invoices">فاکتورها</a>'
             '<a class="btn gray" href="/settings/backup.db">دانلود بکاپ دیتابیس</a></div></form></div>'
             '<div class="card"><h2>بکاپ خودکار</h2><p class="mut">روی سرور یک بار این را در crontab بگذارید تا هر شب '
-            'بکاپ گرفته و ۳۰ نسخه آخر نگه داشته شود:</p>'
+            'بکاپ گرفته و 30 نسخه آخر نگه داشته شود:</p>'
             '<pre style="background:#0f172a;color:#e2e8f0;padding:10px;border-radius:8px;overflow:auto;direction:ltr">'
             '0 2 * * *  /path/to/barchalani/backup.sh >> /var/log/barchalani-backup.log 2>&1</pre>'
             '<p class="mut">بازگردانی: فایل بکاپ را به جای data/barchalani.db بگذارید و سرور را دوباره اجرا کنید.</p></div>')
@@ -4203,7 +4256,7 @@ def h_settings_save(c):
     raw = c.form.get("__logo") or b""
     if raw:
         if len(raw) > 900_000:
-            return msg_ok(c, "/settings", "لوگو بزرگ است (بیشتر از ۹۰۰ کیلوبایت) — کوچک‌تر کنید.")
+            return msg_ok(c, "/settings", "لوگو بزرگ است (بیشتر از 900 کیلوبایت) — کوچک‌تر کنید.")
         import base64
         head = raw[:16]
         mime = "image/png"
@@ -4412,6 +4465,8 @@ def h_costs_import_post(c):
 # ---------------- فاکتور چاپی / PDF ----------------
 PRINT_CSS = FONT_CSS + """
 @page{size:A4;margin:12mm 10mm 16mm}
+/* ارقام لاتین (خاموش کردن فرم فارسی ارقام در فونت) */
+*{font-feature-settings:"ss01" 0,"ss02" 0;font-variant-numeric:normal}
 *{box-sizing:border-box}
 body{font-family:Vazirmatn,Tahoma,sans-serif;direction:rtl;color:#111827;margin:0;background:#e5e7eb;font-size:11px}
 .tools{position:sticky;top:0;background:#0d6b7a;padding:9px;text-align:center;z-index:9}
@@ -4643,6 +4698,9 @@ def h_invoice_print(c, iid):
                      JOIN cost_types ct ON ct.id=ic.cost_type_id
                      WHERE ic.side='customer' AND ic.item_id IN (%s)
                      ORDER BY ct.sort, ct.id""" % ph, tuple(ids))
+    if con and con["calc_type"] == "per_ton":
+        # در «فی تن» ردیف محصولی سمت مشتری در فاکتور نمی‌آید (بدهی = تناژ × فی تن)
+        costs = [r for r in costs if r["name"] != "محصولی"]
     cell = {}
     for r in costs:
         cell[(r["item_id"], r["cid"])] = r
@@ -4691,7 +4749,12 @@ def h_invoice_print(c, iid):
         return out
 
     c_afn, c_usd, c_kg = cols_for("AFN"), cols_for("USD"), cols_for("KG")
+    # ستون‌های شفافیت «نرخ ارز / معادل دالری» فقط برای «تبدیل به دالر» لازم است؛
+    # در «فی تن» بدهی مشتری از اول دالری است و ستون اضافه لازم ندارد.
+    usd_mode = bool(con and con["calc_type"] == "convert_usd")
+    usd_bill = bool(con and con["calc_type"] in calc.CUSTOMER_USD_MODES)
     has_row_total = bool(c_afn)
+    rate_of = {it["id"]: calc.usd_rate_for(it) for it in items}
 
     # سرصفحه دوطبقه: گروه‌ها + نام اقلام (عمودی)
     h1 = ("<th rowspan='2' class='ix'>#</th><th rowspan='2'>تاریخ</th><th rowspan='2'>بارنامه</th>"
@@ -4711,9 +4774,13 @@ def h_invoice_print(c, iid):
         h2 += "".join("<th class='rot'>%s</th>" % esc(nm) for _cid, nm in c_kg)
     if has_row_total:
         h1 += "<th rowspan='2' class='grp totc'>مجموع<br>افغانی</th>"
+    if usd_mode:
+        h1 += ("<th rowspan='2' class='grp'>نرخ<br>ارز</th>"
+               "<th rowspan='2' class='grp usd'>معادل<br>دالری</th>")
 
     body_rows, foot_cells = [], []
     t_afn = t_usd = t_kg = 0.0
+    t_eq = []
     for idx, it in enumerate(items, start=1):
         tds = ("<td class='ix'>%d</td><td class='d'>%s</td><td>%s</td><td>%s</td>"
                % (idx, esc(it["date"]), esc(it["waybill_no"] or ""), esc(it["plate"] or "—")))
@@ -4737,6 +4804,13 @@ def h_invoice_print(c, iid):
         t_kg += sum(amount(cell.get((it["id"], cid)), "KG") for cid, _ in c_kg)
         if has_row_total:
             tds += "<td class='n rt'><b>%s</b></td>" % money(row_a)
+        row_eq = 0.0
+        if usd_mode:
+            rt = rate_of.get(it["id"]) or 0
+            row_eq = round(row_a / rt, 2) if rt else 0.0
+            tds += "<td class='n'>%s</td><td class='n'><b>%s</b></td>" % (
+                money(rt) if rt else "—", money(row_eq))
+            t_eq.append(row_eq)
         body_rows.append("<tr>%s</tr>" % tds)
 
     foot_cells.append("<td class='ix'></td><td colspan='%d'>مجموع</td>" % (3 + len(pdefs)))
@@ -4750,6 +4824,8 @@ def h_invoice_print(c, iid):
                               for cid, _ in c_kg))
     if has_row_total:
         foot_cells.append("<td class='n rt'>%s</td>" % money(t_afn))
+    if usd_mode:
+        foot_cells.append("<td class='n'>—</td><td class='n'>%s</td>" % money(sum(t_eq)))
 
     # مصارف خارج فاکتور (فقط غیرصفر)
     misc_rows, misc_afn, misc_usd = [], 0.0, 0.0
@@ -4804,13 +4880,20 @@ def h_invoice_print(c, iid):
     small = ""
     if len(lines_a) > 1:
         small = "<div class='brk'>" + " + ".join("%s: %s" % (esc(a), money(v)) for a, v in lines_a) + "</div>"
-    sums = ('<div class="sumgrid">'
-            '<div class="sbox"><span>مجموع هزینه افغانی</span><b>%s</b>%s</div>'
-            '<div class="sbox"><span>مجموع هزینه دالری</span><b>%s</b></div>'
-            '<div class="sbox"><span>مجموع بدهی جنسی (کیلو)</span><b>%s</b>%s</div>'
-            '</div>'
-            % (money(inv["total_afn_customer"]), small, money(inv["total_usd_customer"]),
-               money(inv["total_phys_kg"]), ''))
+    if usd_bill:
+        sums = ('<div class="sumgrid">'
+                '<div class="sbox"><span>مجموع دالری (بدهی مشتری)</span><b>%s</b></div>'
+                '<div class="sbox"><span>مجموع بدهی جنسی (کیلو)</span><b>%s</b></div>'
+                '</div>'
+                % (money(inv["total_usd_customer"]), money(inv["total_phys_kg"])))
+    else:
+        sums = ('<div class="sumgrid">'
+                '<div class="sbox"><span>مجموع هزینه افغانی</span><b>%s</b>%s</div>'
+                '<div class="sbox"><span>مجموع هزینه دالری</span><b>%s</b></div>'
+                '<div class="sbox"><span>مجموع بدهی جنسی (کیلو)</span><b>%s</b>%s</div>'
+                '</div>'
+                % (money(inv["total_afn_customer"]), small, money(inv["total_usd_customer"]),
+                   money(inv["total_phys_kg"]), ''))
 
     if st.get("logo"):
         logo = '<div class="lg"><img src="%s" alt="logo"></div>' % st.get("logo")
@@ -5086,6 +5169,9 @@ class App(BaseHTTPRequestHandler):
         self.send_response(404 if kind == "html404" else 200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(html)))
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
         for k, v in headers:
             self.send_header(k, v)
         self.end_headers()

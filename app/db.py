@@ -332,10 +332,35 @@ def migrate(con):
                     (name, ftype, unit, sort, in_list, note, name))
 
 
+PERSIAN_DIGITS = "۰۱۲۳۴۵۶۷۸۹"
+ARABIC_DIGITS = "٠١٢٣٤٥٦٧٨٩"
+
+
+def latinize_digits(text):
+    """ارقام فارسی/عربی را به لاتین تبدیل می‌کند."""
+    if not text:
+        return text
+    return text.translate(str.maketrans(PERSIAN_DIGITS + ARABIC_DIGITS, "0123456789" * 2))
+
+
+def latinize_labels(con):
+    """برچسب‌های سیستمی (نام کاتالوگ هزینه و فیلدهای مشخصات تانکر) را با ارقام لاتین می‌کند."""
+    for table, col in (("cost_types", "name"), ("products", "name"), ("item_field_defs", "label")):
+        try:
+            rows = con.execute("SELECT id, %s FROM %s" % (col, table)).fetchall()
+        except Exception:
+            continue
+        for rid, val in rows:
+            new = latinize_digits(val)
+            if new != val:
+                con.execute("UPDATE %s SET %s=? WHERE id=?" % (table, col), (new, rid))
+
+
 def init_db():
     with connect() as con:
         con.executescript(SCHEMA)
         migrate(con)
+        latinize_labels(con)
         con.commit()
     if not q("SELECT id FROM users LIMIT 1"):
         seed()
@@ -347,9 +372,9 @@ COST_TYPES = [
     # (side='both') — به‌جز کمیسیون بارچالان که اجرت کار ما است و فقط سمت مشتری می‌ماند.
     ("محصولی", "manual", "AFN", "both", 10, 0),
     ("فواید عامه", "fawaed", "AFN", "both", 20, 1),
-    ("ف.م.ن ۶۰ پول", "fnm60cash", "AFN", "both", 30, 1),
+    ("ف.م.ن 60 پول", "fnm60cash", "AFN", "both", 30, 1),
     ("فیصدی جنسی (کیلو)", "physical", "KG", "customer", 35, 1),
-    ("ف.م.ن ۲۰ پول", "fnm20", "AFN", "both", 40, 1),
+    ("ف.م.ن 20 پول", "fnm20", "AFN", "both", 40, 1),
     ("کنترل کیفیت", "qc", "AFN", "both", 50, 1),
     ("دوزبلاغ", "dozbolagh", "AFN", "both", 60, 1),
     ("ترانسپورت", "transport", "AFN", "both", 70, 1),
@@ -381,7 +406,7 @@ PRODUCTS = [
     ("گاز مایع", 1, 0.006, 0.2, 0.005, -0.13, 500, 66.66, 680),
     ("پطرول", 1, 0.006, 0.2, 0.005, -0.13, 620, 66.66, 780),
     ("دیزل", 1, 0.006, 0.2, 0.005, -0.13, 600, 66.66, 760),
-    ("تی سی ۱ (TC1)", 1, 0.006, 0.2, 0.005, -0.13, 580, 66.66, 720),
+    ("تی سی 1 (TC1)", 1, 0.006, 0.2, 0.005, -0.13, 580, 66.66, 720),
     ("بیس آیل", 1, 0.006, 0.2, 0.005, -0.13, 450, 66.66, 640),
 ]
 

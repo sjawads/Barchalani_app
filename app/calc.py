@@ -55,12 +55,12 @@ def compute_rows(item):
     qty_phys = w * p60                      # kg جنسی — ۲۵۰۰۰ × ۰.۰۰۶ = ۱۵۰ کیلو
     market = float(product["market_price"])
 
-    per_ton_mode = (ct == "per_ton")
-    if not per_ton_mode:
+    # ردیف‌های استاندارد کاتالوگ؛ در حالت «فی تن» بعداً سمت مشتری صفر می‌شود
+    if True:
         add("فواید عامه", "fawaed", "AFN", "customer", afn=liters * 2 + 1250)
-        add("ف.م.ن ۶۰ پول", "fnm60cash", "AFN", "customer",
+        add("ف.م.ن 60 پول", "fnm60cash", "AFN", "customer",
             afn=(qty_phys / TON) * market * rate, kg=qty_phys)
-        add("ف.م.ن ۲۰ پول", "fnm20", "AFN", "customer", afn=w * float(product["coef_20"]))
+        add("ف.م.ن 20 پول", "fnm20", "AFN", "customer", afn=w * float(product["coef_20"]))
         add("کنترل کیفیت", "qc", "AFN", "customer", afn=w * float(product["coef_qc"]) * rate)
         if port:
             add("دوزبلاغ", "dozbolagh", "AFN", "both", afn=float(port["dozbolagh"]))
@@ -74,14 +74,6 @@ def compute_rows(item):
             add("کمیسیون بارچالان", "contract_afn", "AFN", "both", afn=float(contract["barchalan_comm"]))
             add("متفرقه (افغانی)", "contract_afn_misc", "AFN", "both", afn=float(contract["misc_afn"]))
             add("متفرقه (دالری)", "contract_usd", "USD", "both", usd=float(contract["misc_usd"]))
-    elif contract:
-        # حالت «فی تن»: یک مبلغ واحد؛ اگر دالری صفر بود، افغانی حساب می‌شود
-        if float(contract["cost_per_ton_usd"]) > 0:
-            add("هزینه فی تن (دالری)", "per_ton_usd", "USD", "customer",
-                usd=(w / TON) * float(contract["cost_per_ton_usd"]))
-        else:
-            add("هزینه فی تن (افغانی)", "per_ton_afn", "AFN", "customer",
-                afn=(w / TON) * float(contract["cost_per_ton_afn"]))
 
     # فیصدی جنسی: به ازای هر تن، p60 × ۱۰۰۰ کیلو از همان جنس
     # در حالت «فی تن» می‌شود آن را از قرارداد خاموش کرد (پیش‌فرض: روشن)
@@ -97,14 +89,18 @@ def compute_rows(item):
         add("کمیسیون صراف", "sarraf", "AFN", "customer",
             afn=total_afn * float(contract["sarraf_comm"]) / 100000.0)
 
-    # حالت «تبدیل به دالر به نرخ روز»: همان مبلغ افغانی به دالر تبدیل و
-    # مبلغ افغانی صفر می‌شود تا مشتری فقط یک‌بار (دالری) بدهکار شود.
-    # فقط سمت مشتری دالری می‌شود؛ سمت محصول‌کننده به افغانی می‌ماند.
-    if ct == "convert_usd" and rate:
-        for r in rows:
-            if r["currency"] == "AFN" and r["side"] == "customer" and r["amount_afn"]:
-                r["amount_usd"] = round(r["amount_afn"] / rate, 2)
-                r["amount_afn"] = 0.0
+    # حالت «فی تن»: مبلغ مشتری = تناژ × هزینه فی تن (دالری). بقیه هزینه‌های مشتری صفر
+    # (مگر هزینه‌های دستی که در جمع به دالر تبدیل می‌شوند) و سمت محصول‌کننده مثل همیشه افغانی.
+    if ct == "per_ton":
+        rows = [r for r in rows
+                if not (r["side"] == "customer" and r["currency"] in ("AFN", "USD"))]
+        if contract:
+            if float(contract["cost_per_ton_usd"] or 0) > 0:
+                add("هزینه فی تن (دالری)", "per_ton_usd", "USD", "customer",
+                    usd=(w / TON) * float(contract["cost_per_ton_usd"]))
+            elif float(contract["cost_per_ton_afn"] or 0) > 0:
+                add("هزینه فی تن (افغانی)", "per_ton_afn", "AFN", "customer",
+                    afn=(w / TON) * float(contract["cost_per_ton_afn"]))
     return rows
 
 
@@ -124,12 +120,6 @@ def apply_costs(item_id):
            (item_id, r["cost_type_id"], r["side"], r["amount_afn"], r["amount_usd"], r["qty_kg"]))
     # انواع «دستی» (مثل محصولی) فرمول ندارند؛ ردیف صفر با manual=1 ساخته می‌شود تا
     # در صفحه تانکر قابل ورود باشد و با بازمحاسبه بعدی پاک نشود.
-    # قرارداد «تبدیل به دالر»: هر مبلغ افغانی باقی‌مانده در سمت مشتری (مثل ردیف دستی محصولی)
-    # با نرخ ارز همان تانکر به دالر تبدیل می‌شود تا مشتری فقط دالری بدهکار باشد.
-    product, port, contract, rate = ctx_for_item(item)
-    if contract and contract["calc_type"] == "convert_usd" and rate:
-        ex("""UPDATE item_costs SET amount_usd=ROUND(amount_afn/?, 2), amount_afn=0
-              WHERE item_id=? AND side='customer' AND amount_afn<>0""", (rate, item_id))
     for t in q("SELECT id, side FROM cost_types WHERE active=1 AND rule='manual'"):
         sides = ["customer", "producer"] if t["side"] == "both" else [t["side"]]
         for sd in sides:
@@ -140,11 +130,28 @@ def apply_costs(item_id):
     recalc_invoice(item["invoice_id"])
 
 
+CUSTOMER_USD_MODES = ("convert_usd", "per_ton")
+
+
+def item_contract(item):
+    """قرارداد تانکر (از فاکتور) و نرخ ارز همان تانکر."""
+    inv = q("SELECT * FROM invoices WHERE id=?", (item["invoice_id"],), one=True) if item["invoice_id"] else None
+    con = q("SELECT * FROM contracts WHERE id=?", (inv["contract_id"],), one=True) if inv and inv["contract_id"] else None
+    return con, usd_rate_for(item)
+
+
 def item_totals(item_id):
-    rows = q("""SELECT ic.*, ct.rule FROM item_costs ic JOIN cost_types ct ON ct.id=ic.cost_type_id
+    rows = q("""SELECT ic.*, ct.rule, ct.name FROM item_costs ic JOIN cost_types ct ON ct.id=ic.cost_type_id
                 WHERE ic.item_id=?""", (item_id,))
-    t = dict(afn_customer=0, usd_customer=0, afn_producer=0, usd_producer=0, phys_kg=0)
+    _item = q("SELECT * FROM items WHERE id=?", (item_id,), one=True)
+    _con, _rate = item_contract(_item) if _item else (None, 0)
+    _per_ton = bool(_con and _con["calc_type"] == "per_ton")
+    t = dict(afn_customer=0, usd_customer=0, afn_producer=0, usd_producer=0, phys_kg=0,
+             afn_customer_raw=0, usd_equiv=0, rate=0)
     for r in rows:
+        # در قرارداد «فی تن»، ردیف محصولی سمت مشتری محاسبه نمی‌شود (مبلغش حفظ می‌ماند)
+        if _per_ton and r["side"] == "customer" and r["name"] == "محصولی":
+            continue
         if r["side"] == "customer":
             t["afn_customer"] += r["amount_afn"]
             t["usd_customer"] += r["amount_usd"]
@@ -153,6 +160,15 @@ def item_totals(item_id):
             t["usd_producer"] += r["amount_usd"]
         if r["rule"] == "physical":      # فقط ردیف فیصدی جنسی، نه تکرار ۶۰ پول
             t["phys_kg"] += r["qty_kg"]
+    # قراردادهای «تبدیل به دالر» و «فی تن»: افغانی سمت مشتری با نرخ ارز همان تانکر به دالر می‌شود
+    if _item:
+        con, rate = _con, _rate
+        t["afn_customer_raw"] = t["afn_customer"]
+        t["rate"] = rate
+        if con and con["calc_type"] in CUSTOMER_USD_MODES and rate:
+            t["usd_equiv"] = round(t["afn_customer"] / rate, 2)
+            t["usd_customer"] = round(t["usd_customer"] + t["usd_equiv"], 2)
+            t["afn_customer"] = 0.0
     return t
 
 
@@ -172,18 +188,34 @@ def recalc_invoice(invoice_id):
         tot["usd_producer"] += t["usd_producer"]
         tot["kg"] += float(it["product_weight"] or 0)
         tot["phys"] += t["phys_kg"]
+    # اگر قرارداد «دالری» است (تبدیل به دالر / فی تن)، مصارف و ترانشیپ افغانی هم به دالر می‌شوند
+    inv_con = q("SELECT * FROM contracts WHERE id=?", (inv["contract_id"],), one=True) if inv["contract_id"] else None
+    inv_usd_mode = bool(inv_con and inv_con["calc_type"] in CUSTOMER_USD_MODES)
+    rates = []
+    for it in items:
+        _c, _r = item_contract(it)
+        if _r:
+            rates.append(float(_r))
+    inv_rate = (sum(rates) / len(rates)) if rates else 0
+
+    def add_customer(afn, usd):
+        if inv_usd_mode and inv_rate and afn:
+            tot["usd_customer"] += round(float(afn) / inv_rate, 2)
+            tot["usd_customer"] += float(usd or 0)
+        else:
+            tot["afn_customer"] += float(afn or 0)
+            tot["usd_customer"] += float(usd or 0)
+
     for r in q("SELECT * FROM invoice_expenses WHERE invoice_id=?", (invoice_id,)):
         if r["side"] == "customer":
-            tot["afn_customer"] += r["amount_afn"]
-            tot["usd_customer"] += r["amount_usd"]
+            add_customer(r["amount_afn"], r["amount_usd"])
         else:
             tot["afn_producer"] += r["amount_afn"]
             tot["usd_producer"] += r["amount_usd"]
     for tr in q("SELECT * FROM tranships WHERE invoice_id=?", (invoice_id,)):
         for r in q("SELECT * FROM tranship_costs WHERE tranship_id=?", (tr["id"],)):
             if r["side"] == "customer":
-                tot["afn_customer"] += r["amount_afn"]
-                tot["usd_customer"] += r["amount_usd"]
+                add_customer(r["amount_afn"], r["amount_usd"])
             else:
                 tot["afn_producer"] += r["amount_afn"]
                 tot["usd_producer"] += r["amount_usd"]

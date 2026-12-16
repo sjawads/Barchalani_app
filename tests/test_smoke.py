@@ -175,8 +175,13 @@ def main():
              FROM item_costs WHERE item_id=? AND side='customer'""", (iid,), one=True)
     rp = q("""SELECT COALESCE(SUM(amount_afn),0) a FROM item_costs
               WHERE item_id=? AND side='producer'""", (iid,), one=True)
-    check("سمت مشتری در حالت «تبدیل به دالر» کاملاً دالری می‌شود (افغانی صفر)",
-          rc["a"] == 0 and rc["u"] > 0, dict(rc))
+    t = calc.item_totals(iid)
+    check("هزینه‌های افغانی مشتری روی خود ردیف‌ها می‌ماند (برای شفافیت فاکتور)",
+          rc["a"] > 0 and rc["u"] > 0, dict(rc))
+    check("در جمع، بدهی مشتری دالری است (افغانی صفر) و معادلش محاسبه می‌شود",
+          t["afn_customer"] == 0 and t["usd_customer"] > rc["u"] and t["rate"] > 0,
+          dict(afn=t["afn_customer"], usd=t["usd_customer"], rate=t["rate"]))
+    check("نرخ ارز هر تانکر در جمع‌ها نگه داشته می‌شود", t["afn_customer_raw"] > 0 and t["usd_equiv"] > 0)
     check("سمت محصول‌کننده در حالت «تبدیل به دالر» افغانی می‌ماند", rp["a"] > 0, dict(rp))
     ex("UPDATE contracts SET calc_type='by_cost' WHERE id=?", (cid,))
     calc.apply_costs(iid)
@@ -189,6 +194,35 @@ def main():
           "closed" in [r[1] for r in __import__("sqlite3").connect(db.DB_PATH).execute("PRAGMA table_info(invoices)")])
     check("قاعده پیش‌فرض: فاکتور باز است",
           q("SELECT closed FROM invoices WHERE id=?", (inv,), one=True)["closed"] == 0)
+
+    print("۱۲) قرارداد «فی تن» و مبنای وزن")
+    ex("UPDATE contracts SET calc_type='per_ton', cost_per_ton_usd=100, cost_per_ton_afn=0 WHERE id=?", (cid,))
+    calc.apply_costs(iid)
+    tc = calc.item_totals(iid)
+    it = q("SELECT product_weight, waybill_weight, charge_on_waybill FROM items WHERE id=?", (iid,), one=True)
+
+    def per_ton_row(wt):
+        r = q("""SELECT ic.amount_usd u FROM item_costs ic WHERE ic.item_id=? AND ic.side='customer'
+                  AND ic.cost_type_id IN (SELECT id FROM cost_types WHERE name LIKE 'هزینه فی تن%')""",
+              (iid,), one=True)
+        return (r["u"] if r else 0), round(float(wt) / 1000 * 100, 2)
+
+    got, exp_usd = per_ton_row(it["product_weight"])
+    check("در «فی تن» ردیف هزینه فی تن = وزن محصولی ÷ ۱۰۰۰ × هزینه فی تن",
+          abs(got - exp_usd) < 0.02, dict(got=got, exp=exp_usd))
+    check("در «فی تن» بقیه هزینه‌های مشتری صفر می‌شود",
+          tc["afn_customer"] == 0
+          and abs(tc["usd_customer"] - (got + round(tc["afn_customer_raw"] / tc["rate"], 2))) < 0.05)
+    check("در «فی تن» سمت محصول‌کننده مثل همیشه افغانی است", tc["afn_producer"] > 0)
+    ex("UPDATE items SET charge_on_waybill=1 WHERE id=?", (iid,))
+    calc.apply_costs(iid)
+    got_wb, exp_wb = per_ton_row(it["waybill_weight"])
+    check("با برداشتن تیک «وزن محصولی»، مبنای محاسبه وزن بارنامه می‌شود",
+          abs(got_wb - exp_wb) < 0.02, dict(got=got_wb, exp=exp_wb))
+    ex("UPDATE items SET charge_on_waybill=0 WHERE id=?", (iid,))
+    ex("UPDATE contracts SET calc_type='by_cost', cost_per_ton_usd=0 WHERE id=?", (cid,))
+    calc.apply_costs(iid)
+    check("بعد از برگشت، حالت عادی برقرار است", calc.item_totals(iid)["afn_customer"] > 0)
 
     print()
     if fails:
