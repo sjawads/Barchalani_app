@@ -196,31 +196,49 @@ def main():
           q("SELECT closed FROM invoices WHERE id=?", (inv,), one=True)["closed"] == 0)
 
     print("۱۲) قرارداد «فی تن» و مبنای وزن")
-    ex("UPDATE contracts SET calc_type='per_ton', cost_per_ton_usd=100, cost_per_ton_afn=0 WHERE id=?", (cid,))
+    per = {r["rule"]: r["id"] for r in q("SELECT id,rule FROM cost_types WHERE rule LIKE 'per_ton%'")}
+    bus = q("SELECT id FROM cost_types WHERE name='باسکول'", one=True)["id"]
+    ex("UPDATE contracts SET calc_type='per_ton', cost_per_ton_usd=100, cost_per_ton_afn=400 WHERE id=?", (cid,))
+    # یک ردیف دستی افغانی سمت مشتری (باسکول) که باید به دالر تبدیل شود
+    for side in ("customer", "producer"):
+        if not q("SELECT id FROM item_costs WHERE item_id=? AND cost_type_id=? AND side=?",
+                 (iid, bus, side), one=True):
+            ex("INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual) "
+               "VALUES(?,?,?,0,0,0,1)", (iid, bus, side))
+    ex("UPDATE item_costs SET amount_afn=6500, manual=1 WHERE item_id=? AND cost_type_id=?", (iid, bus))
     calc.apply_costs(iid)
     tc = calc.item_totals(iid)
     it = q("SELECT product_weight, waybill_weight, charge_on_waybill FROM items WHERE id=?", (iid,), one=True)
+    rate = tc["rate"]
 
-    def per_ton_row(wt):
-        r = q("""SELECT ic.amount_usd u FROM item_costs ic WHERE ic.item_id=? AND ic.side='customer'
-                  AND ic.cost_type_id IN (SELECT id FROM cost_types WHERE name LIKE 'هزینه فی تن%')""",
-              (iid,), one=True)
-        return (r["u"] if r else 0), round(float(wt) / 1000 * 100, 2)
+    def per_row(rule_first):
+        r = q("""SELECT ic.amount_afn a, ic.amount_usd u FROM item_costs ic WHERE ic.item_id=?
+                  AND ic.side='customer' AND ic.cost_type_id=?""", (iid, per[rule_first]), one=True)
+        return (float(r["a"] or 0), float(r["u"] or 0)) if r else (0, 0)
 
-    got, exp_usd = per_ton_row(it["product_weight"])
-    check("در «فی تن» ردیف هزینه فی تن = وزن محصولی ÷ ۱۰۰۰ × هزینه فی تن",
-          abs(got - exp_usd) < 0.02, dict(got=got, exp=exp_usd))
-    check("در «فی تن» بقیه هزینه‌های مشتری صفر می‌شود",
-          tc["afn_customer"] == 0
-          and abs(tc["usd_customer"] - (got + round(tc["afn_customer_raw"] / tc["rate"], 2))) < 0.05)
-    check("در «فی تن» سمت محصول‌کننده مثل همیشه افغانی است", tc["afn_producer"] > 0)
+    w = float(it["product_weight"])
+    a_afn, _ = per_row("per_ton_afn")
+    _, u_usd = per_row("per_ton_usd")
+    check("فی تن دالری = وزن ÷ ۱۰۰۰ × نرخ دالری", abs(u_usd - w / 1000 * 100) < 0.02, u_usd)
+    check("فی تن افغانی = وزن ÷ ۱۰۰۰ × نرخ افغانی", abs(a_afn - w / 1000 * 400) < 0.02, a_afn)
+    check("بدهی افغانی مشتری = فقط فی تن افغانی", abs(tc["afn_customer"] - a_afn) < 0.02, tc["afn_customer"])
+    other_afn = tc["afn_customer_raw"] - tc["afn_customer"]   # همه افغانی‌ها به‌جز فی تن افغانی
+    check("همه ردیف‌های افغانی دیگر (باسکول ۶۵۰۰ + محصولی دستی ۴۰۰۰۰) با نرخ ارز به دالر می‌شوند",
+          abs(tc["usd_customer"] - (u_usd + other_afn / rate)) < 0.05 and other_afn >= 6500,
+          dict(got=tc["usd_customer"], exp=u_usd + other_afn / rate, other_afn=other_afn, rate=rate))
+    check("سمت محصول‌کننده مثل بقیه فاکتورها افغانی است", tc["afn_producer"] > 0)
+    check("کرایه دالری سمت محصول‌کننده دالری می‌ماند", tc["usd_producer"] > 0)
+    check("تبدیل‌نشدن فی تن افغانی به دالر", tc["usd_equiv"] < tc["afn_customer_raw"] / rate)
+
     ex("UPDATE items SET charge_on_waybill=1 WHERE id=?", (iid,))
     calc.apply_costs(iid)
-    got_wb, exp_wb = per_ton_row(it["waybill_weight"])
-    check("با برداشتن تیک «وزن محصولی»، مبنای محاسبه وزن بارنامه می‌شود",
-          abs(got_wb - exp_wb) < 0.02, dict(got=got_wb, exp=exp_wb))
+    a_wb, u_wb = per_row("per_ton_afn")[0], per_row("per_ton_usd")[1]
+    check("با برداشتن تیک «وزن محصولی»، فی تن روی وزن بارنامه حساب می‌شود",
+          abs(u_wb - float(it["waybill_weight"]) / 1000 * 100) < 0.02
+          and abs(a_wb - float(it["waybill_weight"]) / 1000 * 400) < 0.02, dict(u=u_wb, a=a_wb))
     ex("UPDATE items SET charge_on_waybill=0 WHERE id=?", (iid,))
-    ex("UPDATE contracts SET calc_type='by_cost', cost_per_ton_usd=0 WHERE id=?", (cid,))
+    ex("UPDATE contracts SET calc_type='by_cost', cost_per_ton_usd=0, cost_per_ton_afn=0 WHERE id=?", (cid,))
+    ex("UPDATE item_costs SET amount_afn=0 WHERE item_id=? AND cost_type_id=?", (iid, bus))
     calc.apply_costs(iid)
     check("بعد از برگشت، حالت عادی برقرار است", calc.item_totals(iid)["afn_customer"] > 0)
 

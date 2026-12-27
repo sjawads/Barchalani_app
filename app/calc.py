@@ -95,10 +95,12 @@ def compute_rows(item):
         rows = [r for r in rows
                 if not (r["side"] == "customer" and r["currency"] in ("AFN", "USD"))]
         if contract:
+            # بدهی مشتری = تناژ × هزینه فی تن؛ هر کدام از دو نرخ که پر باشد حساب می‌شود
+            # (فی تن دالری → بدهی دالری، فی تن افغانی → بدهی افغانی)
             if float(contract["cost_per_ton_usd"] or 0) > 0:
                 add("هزینه فی تن (دالری)", "per_ton_usd", "USD", "customer",
                     usd=(w / TON) * float(contract["cost_per_ton_usd"]))
-            elif float(contract["cost_per_ton_afn"] or 0) > 0:
+            if float(contract["cost_per_ton_afn"] or 0) > 0:
                 add("هزینه فی تن (افغانی)", "per_ton_afn", "AFN", "customer",
                     afn=(w / TON) * float(contract["cost_per_ton_afn"]))
     return rows
@@ -147,10 +149,11 @@ def item_totals(item_id):
     _con, _rate = item_contract(_item) if _item else (None, 0)
     _per_ton = bool(_con and _con["calc_type"] == "per_ton")
     t = dict(afn_customer=0, usd_customer=0, afn_producer=0, usd_producer=0, phys_kg=0,
-             afn_customer_raw=0, usd_equiv=0, rate=0)
+             afn_customer_raw=0, usd_equiv=0, rate=0, afn_per_ton=0)
     for r in rows:
-        # در قرارداد «فی تن»، ردیف محصولی سمت مشتری محاسبه نمی‌شود (مبلغش حفظ می‌ماند)
-        if _per_ton and r["side"] == "customer" and r["name"] == "محصولی":
+        # «هزینه فی تن (افغانی)» بدهی افغانی مشتری است و تبدیل نمی‌شود
+        if r["side"] == "customer" and r["rule"] == "per_ton_afn":
+            t["afn_per_ton"] = t.get("afn_per_ton", 0) + r["amount_afn"]
             continue
         if r["side"] == "customer":
             t["afn_customer"] += r["amount_afn"]
@@ -163,12 +166,16 @@ def item_totals(item_id):
     # قراردادهای «تبدیل به دالر» و «فی تن»: افغانی سمت مشتری با نرخ ارز همان تانکر به دالر می‌شود
     if _item:
         con, rate = _con, _rate
-        t["afn_customer_raw"] = t["afn_customer"]
+        per_ton_afn = round(t.get("afn_per_ton", 0.0), 2)
+        t["afn_customer_raw"] = round(t["afn_customer"] + per_ton_afn, 2)
         t["rate"] = rate
         if con and con["calc_type"] in CUSTOMER_USD_MODES and rate:
-            t["usd_equiv"] = round(t["afn_customer"] / rate, 2)
-            t["usd_customer"] = round(t["usd_customer"] + t["usd_equiv"], 2)
-            t["afn_customer"] = 0.0
+            # هر ردیف افغانی دیگر (دستی، محصولی، مصارف…) با نرخ ارز همین تانکر به دالر می‌شود؛
+            # تنها استثنا «هزینه فی تن (افغانی)» است که بدهی افغانی مشتری می‌ماند.
+            conv = round(t["afn_customer"] / rate, 2)
+            t["usd_equiv"] = conv
+            t["usd_customer"] = round(t["usd_customer"] + conv, 2)
+            t["afn_customer"] = per_ton_afn
     return t
 
 

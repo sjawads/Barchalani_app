@@ -1708,7 +1708,7 @@ def h_invoice_view(c, iid):
     irows = []
     for it in items:
         t = calc.item_totals(it["id"])
-        afn_val = t["afn_customer_raw"] if usd_mode else t["afn_customer"]
+        afn_val = t["afn_customer"]
         irows.append(dict(id=it["id"], date=it["date"], plate=esc(it["plate"]), driver=esc(it["driver_name"]),
                           prod=esc(prod_name(it["product_id"])), wb=money(it["waybill_weight"]),
                           w=money(it["product_weight"]), lit=money(it["liters"]),
@@ -4602,6 +4602,8 @@ PRINT_CSS = FONT_CSS + """
 *{box-sizing:border-box}
 body{font-family:Vazirmatn,Tahoma,sans-serif;direction:rtl;color:#111827;margin:0;background:#e5e7eb;font-size:11px}
 .tools{position:sticky;top:0;background:#0d6b7a;padding:9px;text-align:center;z-index:9}
+.ptn{margin:6px 0 0;padding:6px 8px;background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;
+  font-size:10px;color:#7c2d12;line-height:1.7}
 .tools button{background:#fff;color:#0d6b7a;border:0;border-radius:8px;padding:7px 22px;font-size:13px;
   font-family:inherit;cursor:pointer;font-weight:700}
 .tools .hint{color:#c7ece7;font-size:11px;margin-inline-start:10px}
@@ -4830,9 +4832,6 @@ def h_invoice_print(c, iid):
                      JOIN cost_types ct ON ct.id=ic.cost_type_id
                      WHERE ic.side='customer' AND ic.item_id IN (%s)
                      ORDER BY ct.sort, ct.id""" % ph, tuple(ids))
-    if con and con["calc_type"] == "per_ton":
-        # در «فی تن» ردیف محصولی سمت مشتری در فاکتور نمی‌آید (بدهی = تناژ × فی تن)
-        costs = [r for r in costs if r["name"] != "محصولی"]
     cell = {}
     for r in costs:
         cell[(r["item_id"], r["cid"])] = r
@@ -4881,10 +4880,12 @@ def h_invoice_print(c, iid):
         return out
 
     c_afn, c_usd, c_kg = cols_for("AFN"), cols_for("USD"), cols_for("KG")
-    # ستون‌های شفافیت «نرخ ارز / معادل دالری» فقط برای «تبدیل به دالر» لازم است؛
-    # در «فی تن» بدهی مشتری از اول دالری است و ستون اضافه لازم ندارد.
-    usd_mode = bool(con and con["calc_type"] == "convert_usd")
-    usd_bill = bool(con and con["calc_type"] in calc.CUSTOMER_USD_MODES)
+    # ستون‌های شفافیت «نرخ ارز / معادل دالری»: هر وقت سمت مشتری مبلغ افغانی داشته باشد
+    # (تبدیل به دالر، یا فی تن افغانی/ردیف‌های دستی)
+    pt_afn_ids = {r["cid"] for r in costs if r["name"] == "هزینه فی تن (افغانی)"}
+    any_afn = any(abs(float(r["amount_afn"] or 0)) > 0.0001 for r in costs)
+    usd_mode = bool(con and con["calc_type"] in calc.CUSTOMER_USD_MODES and any_afn)
+    usd_bill = bool(con and con["calc_type"] == "convert_usd")
     has_row_total = bool(c_afn)
     rate_of = {it["id"]: calc.usd_rate_for(it) for it in items}
 
@@ -4921,9 +4922,12 @@ def h_invoice_print(c, iid):
         tds += ("<td class='n'>%s</td><td class='n'>%s</td>"
                 % (money(it["waybill_weight"]), money(it["product_weight"])))
         row_a = 0.0
+        row_pt = 0.0
         for cid, _nm in c_afn:
             v = amount(cell.get((it["id"], cid)), "AFN")
             row_a += v
+            if cid in pt_afn_ids:
+                row_pt += v
             tds += "<td class='n'>%s</td>" % (money(v) if abs(v) > 0.0001 else "")
         for cid, _nm in c_usd:
             v = amount(cell.get((it["id"], cid)), "USD")
@@ -4939,7 +4943,7 @@ def h_invoice_print(c, iid):
         row_eq = 0.0
         if usd_mode:
             rt = rate_of.get(it["id"]) or 0
-            row_eq = round(row_a / rt, 2) if rt else 0.0
+            row_eq = round((row_a - row_pt) / rt, 2) if rt else 0.0
             tds += "<td class='n'>%s</td><td class='n'><b>%s</b></td>" % (
                 money(rt) if rt else "—", money(row_eq))
             t_eq.append(row_eq)
@@ -5012,21 +5016,22 @@ def h_invoice_print(c, iid):
     small = ""
     if len(lines_a) > 1:
         small = "<div class='brk'>" + " + ".join("%s: %s" % (esc(a), money(v)) for a, v in lines_a) + "</div>"
-    if usd_bill:
-        sums = ('<div class="sumgrid">'
-                '<div class="sbox"><span>مجموع دالری (بدهی مشتری)</span><b>%s</b></div>'
-                '<div class="sbox"><span>مجموع بدهی جنسی (کیلو)</span><b>%s</b></div>'
-                '</div>'
-                % (money(inv["total_usd_customer"]), money(inv["total_phys_kg"])))
-    else:
-        sums = ('<div class="sumgrid">'
-                '<div class="sbox"><span>مجموع هزینه افغانی</span><b>%s</b>%s</div>'
-                '<div class="sbox"><span>مجموع هزینه دالری</span><b>%s</b></div>'
-                '<div class="sbox"><span>مجموع بدهی جنسی (کیلو)</span><b>%s</b>%s</div>'
-                '</div>'
-                % (money(inv["total_afn_customer"]), small, money(inv["total_usd_customer"]),
-                   money(inv["total_phys_kg"]), ''))
-
+    pt_note = ""
+    if con and con["calc_type"] == "per_ton" and usd_mode:
+        pt_note = ('<p class="ptn">توجه: از مجموع هزینه‌های افغانی، مبلغ <b>%s</b> افغانی '
+                   '(تناژ × هزینه فی تن افغانی) بدهی افغانی مشتری است و بقیه هزینه‌های افغانی '
+                   'با نرخ ارز هر تانکر به دالر تبدیل شده است.</p>'
+                   % money(inv["total_afn_customer"]))
+    if True:
+        boxes = ""
+        if not usd_bill and abs(float(inv["total_afn_customer"] or 0)) > 0.0001:
+            boxes += '<div class="sbox"><span>مجموع هزینه افغانی</span><b>%s</b>%s</div>' % (
+                money(inv["total_afn_customer"]), small)
+        boxes += '<div class="sbox"><span>مجموع دالری (بدهی مشتری)</span><b>%s</b></div>' % (
+            money(inv["total_usd_customer"]))
+        boxes += '<div class="sbox"><span>مجموع بدهی جنسی (کیلو)</span><b>%s</b></div>' % (
+            money(inv["total_phys_kg"]))
+        sums = '<div class="sumgrid">' + boxes + '</div>'
     if st.get("logo"):
         logo = '<div class="lg"><img src="%s" alt="logo"></div>' % st.get("logo")
     else:
@@ -5068,6 +5073,7 @@ def h_invoice_print(c, iid):
     </table></div>
     %(misc)s
     %(tranship)s
+    %(pt_note)s
     <h3 class="sec">مجموع فاکتور</h3>
     %(sums)s
     <div class="sign">
@@ -5090,7 +5096,7 @@ def h_invoice_print(c, iid):
         "calcmode": esc(calc_mode_note(con)),
         "producer": esc(producer), "n": len(items), "kg": money(inv["total_kg"]),
         "h1": h1, "h2": h2, "rows": "".join(body_rows), "foot": "".join(foot_cells),
-        "misc": misc, "tranship": tranship, "sums": sums,
+        "misc": misc, "tranship": tranship, "sums": sums, "pt_note": pt_note,
         "foot_txt": esc(st.get("footer_text", "")),
     }
     return ("html", html)
