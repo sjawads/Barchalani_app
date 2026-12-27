@@ -224,6 +224,60 @@ def main():
     calc.apply_costs(iid)
     check("بعد از برگشت، حالت عادی برقرار است", calc.item_totals(iid)["afn_customer"] > 0)
 
+    print("۱۳) ایمنی عملیات گروهی و سطل بازیافت")
+    import server  # noqa: E402
+    import urllib.parse
+
+    admin = q("SELECT * FROM users WHERE role='admin'", one=True)
+
+    class _Ctx:
+        def __init__(self, form, query=None, path="/items"):
+            self.user = admin
+            self.form = form
+            self.query = query or {}
+            self.path = path
+
+        def g(self, k, d=""):
+            return self.form.get(k, self.query.get(k, d))
+
+        def gi(self, k, d=0):
+            try:
+                return int(float(self.g(k, d) or d))
+            except (TypeError, ValueError):
+                return d
+
+    def bulk(**form):
+        res = server.h_items_bulk(_Ctx(form))
+        url = res[1] if isinstance(res, tuple) else ""
+        msg = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("msg", [""])[0]
+        return msg
+
+    inv_before = q("SELECT total_afn_customer a FROM invoices WHERE id=?", (inv,), one=True)["a"]
+    m1 = bulk(ids=str(iid), action="move", target="", back="/items?all=1")
+    check("انتقال بدون فاکتور مقصد انجام نمی‌شود و پیام می‌دهد",
+          "فاکتور مقصد انتخاب نشده" in m1
+          and q("SELECT invoice_id FROM items WHERE id=?", (iid,), one=True)["invoice_id"] == inv, m1)
+    m2 = bulk(ids=str(iid), action="", back="/items?all=1")
+    check("عملیات نامشخص، هیچ تغییری نمی‌دهد", "نوع عملیات مشخص نشد" in m2, m2)
+    m3 = bulk(ids=str(iid), action="move", target="999999", back="/items?all=1")
+    check("فاکتور مقصد ناموجود رد می‌شود", "فاکتور مقصد پیدا نشد" in m3, m3)
+
+    m4 = bulk(ids=str(iid), action="delete", back="/items?all=1")
+    deleted = q("SELECT deleted_at, invoice_id FROM items WHERE id=?", (iid,), one=True)
+    check("حذف، تانکر را نرم‌حذف می‌کند (نه پاک کردن کامل)",
+          bool((deleted["deleted_at"] or "").strip()) and deleted["invoice_id"] == inv, dict(deleted))
+    check("تانکر حذف‌شده از جمع فاکتور کنار می‌رود",
+          q("SELECT total_afn_customer a FROM invoices WHERE id=?", (inv,), one=True)["a"] < inv_before)
+    check("تانکر حذف‌شده در فهرست عادی نمی‌آید",
+          iid not in [r["id"] for r in q("SELECT id FROM items WHERE COALESCE(deleted_at,'')=''")])
+    check("تانکر در سطل بازیافت هست",
+          iid in [r["id"] for r in q("SELECT id FROM items WHERE COALESCE(deleted_at,'')<>''")])
+    m5 = bulk(ids=str(iid), action="restore", back="/items?trash=1")
+    calc.recalc_invoice(inv)
+    check("بازگرداندن از سطل بازیافت، جمع فاکتور را برمی‌گرداند",
+          not (q("SELECT deleted_at FROM items WHERE id=?", (iid,), one=True)["deleted_at"] or "").strip()
+          and abs(q("SELECT total_afn_customer a FROM invoices WHERE id=?", (inv,), one=True)["a"] - inv_before) < 0.01, m5)
+
     print()
     if fails:
         print("ناموفق: %d تست" % len(fails))

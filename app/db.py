@@ -306,6 +306,9 @@ def check_pw(pw, stored):
 
 
 MIGRATIONS = [
+    # سطل بازیافت تانکرها: حذف نرم (هیچ تانکری واقعاً پاک نمی‌شود)
+    ("items", "deleted_at", "TEXT DEFAULT ''"),
+    ("items", "deleted_by", "TEXT DEFAULT ''"),
     ("contracts", "physical_in_per_ton", "INTEGER NOT NULL DEFAULT 1"),
     ("invoices", "closed", "INTEGER NOT NULL DEFAULT 0"),
     ("item_field_defs", "print_inv", "INTEGER NOT NULL DEFAULT 1"),

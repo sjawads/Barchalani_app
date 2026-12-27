@@ -1539,7 +1539,8 @@ def h_invoices(c):
     cond = "" if show_all else (" WHERE closed=1" if show_closed else " WHERE closed=0")
     rows = []
     for r in q("SELECT * FROM invoices" + cond + " ORDER BY date DESC, id DESC"):
-        n_items = q("SELECT COUNT(*) c FROM items WHERE invoice_id=?", (r["id"],), one=True)["c"]
+        n_items = q("SELECT COUNT(*) c FROM items WHERE invoice_id=? AND COALESCE(deleted_at,'')=''",
+                    (r["id"],), one=True)["c"]
         rows.append(dict(num='<a href="/invoices/%d">%s</a>' % (r["id"], esc(r["number"])),
                          date=r["date"], con=esc(contract_name(r["contract_id"])),
                          prod=esc(acc_name(r["producer_account_id"])),
@@ -1701,7 +1702,7 @@ def h_invoice_view(c, iid):
     inv = q("SELECT * FROM invoices WHERE id=?", (int(iid),), one=True)
     if not inv:
         return ("html", layout(u, "یافت نشد", '<div class="err">فاکتور وجود ندارد.</div>'))
-    items = q("SELECT * FROM items WHERE invoice_id=? ORDER BY id", (inv["id"],))
+    items = q("SELECT * FROM items WHERE invoice_id=? AND COALESCE(deleted_at,'')='' ORDER BY id", (inv["id"],))
     inv_con = q("SELECT * FROM contracts WHERE id=?", (inv["contract_id"],), one=True) if inv["contract_id"] else None
     usd_mode = bool(inv_con and inv_con["calc_type"] in calc.CUSTOMER_USD_MODES)
     irows = []
@@ -2121,9 +2122,13 @@ def h_items(c):
     if not u:
         return ("redirect", "/login")
     where, args = [], []
+    # سطل بازیافت: تانکرهای حذف‌نرم‌شده
+    trash = bool(c.query.get("trash"))
+    where.append("COALESCE(deleted_at,'')<>''" if trash else "COALESCE(deleted_at,'')=''")
     # پیش‌فرض: فقط تانکرهای بدون فاکتور تا فهرست کلی سنگین بار نشود
     show_all = bool(c.query.get("all"))
-    only_free = bool(c.query.get("free")) or (not show_all and not c.query.get("invoice_id"))
+    only_free = (not trash) and (bool(c.query.get("free")) or
+                                 (not show_all and not c.query.get("invoice_id")))
     sc_from = (c.query.get("from") or "").strip()
     sc_to = (c.query.get("to") or "").strip()
     if c.query.get("invoice_id"):
@@ -2142,7 +2147,7 @@ def h_items(c):
         where.append("producer_account_id=?")
         args.append(u["account_id"])
     sql = "SELECT * FROM items" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY date DESC, id DESC"
-    list_defs = item_field_defs(in_list_only=True)
+    list_defs = [] if trash else item_field_defs(in_list_only=True)
     fmap = {(r["item_id"], r["field_id"]): r["value"] for r in
             q("""SELECT v.item_id,v.field_id,v.value FROM item_field_values v
                   JOIN item_field_defs d ON d.id=v.field_id
@@ -2150,6 +2155,26 @@ def h_items(c):
     rows = []
     for it in q(sql, tuple(args)):
         t = calc.item_totals(it["id"])
+        if trash:
+            op = ('<form method="post" action="/items/bulk" style="display:inline">'
+                  '<input type="hidden" name="ids" value="%d">'
+                  '<input type="hidden" name="action" value="restore">'
+                  '<input type="hidden" name="back" value="/items?trash=1">'
+                  '<button class="btn sm gray">بازگرداندن</button></form> '
+                  '<form method="post" action="/items/bulk" style="display:inline" '
+                  'onsubmit="return confirm(\'این تانکر برای همیشه حذف شود؟\')">'
+                  '<input type="hidden" name="ids" value="%d">'
+                  '<input type="hidden" name="action" value="purge">'
+                  '<input type="hidden" name="back" value="/items?trash=1">'
+                  '<button class="btn sm red">حذف همیشگی</button></form>' % (it["id"], it["id"]))
+            rows.append(dict(chk=op, link='<a href="/items/%d">%s</a>' % (it["id"], esc(it["waybill_no"] or it["id"])),
+                             date=esc(it["deleted_at"] or "—"), plate=esc(it["plate"]),
+                             driver=esc(it["driver_name"]), prod=esc(prod_name(it["product_id"])),
+                             w=money(it["product_weight"]),
+                             inv=esc(q("SELECT number FROM invoices WHERE id=?", (it["invoice_id"],), one=True)["number"]
+                                     if it["invoice_id"] else "—"),
+                             afn=money(t["afn_customer"]), ph=money(t["phys_kg"])))
+            continue
         rows.append(dict(chk='<input type="checkbox" name="ids" value="%d" form="bulk" style="width:auto">' % it["id"],
                          link='<a href="/items/%d">%s</a>' % (it["id"], esc(it["waybill_no"] or it["id"])),
                          date=it["date"], plate=esc(it["plate"]), driver=esc(it["driver_name"]),
@@ -2159,51 +2184,79 @@ def h_items(c):
                          afn=money(t["afn_customer"]), ph=money(t["phys_kg"])))
         for d in list_defs:
             rows[-1]["x%d" % d["id"]] = esc(fmap.get((it["id"], d["id"]), ""))
-    tbl = rows_to_table(rows, [("chk", "", "", True), ("link", "بارنامه", "", True), ("date", "تاریخ"),
+    col_chk = ("chk", "عملیات", "", True) if trash else ("chk", "", "", True)
+    col_date = "حذف‌شده در" if trash else "تاریخ"
+    tbl = rows_to_table(rows, [col_chk, ("link", "بارنامه", "", True), ("date", col_date),
                                ("plate", "ترانزیت"), ("driver", "راننده"), ("prod", "نوع بار"),
                                ("w", "وزن محصولی", "num"), ("inv", "فاکتور"), ("afn", "هزینه مشتری", "num"),
                                ("ph", "جنسی (کیلو)", "num")]
-                              + [("x%d" % d["id"], d["name"]) for d in list_defs])
+                              + [("x%d" % d["id"], d["name"]) for d in list_defs],
+                              empty=("سطل بازیافت خالی است." if trash else "موردی ثبت نشده است."))
     bulk = ""
     if can(u, "item") or can(u, "invoice"):
         sc_inv = esc(c.query.get("invoice_id", ""))
         sc_free = 1 if only_free else 0
-        bulk = ('<form id="bulk" method="post" action="/items/bulk" class="actions bulkbar">'
-                '<input type="hidden" name="invoice_id" value="%s">'
-                '<input type="hidden" name="free" value="%d">'
-                '<button type="button" class="btn gray sm" onclick="return bkCheckAll(\'bulk\', true)">انتخاب همه</button>'
-                '<button type="button" class="btn gray sm" onclick="return bkCheckAll(\'bulk\', false)">هیچ‌کدام</button>'
-                '<span class="pill" data-count="bulk" data-count-form="bulk">هیچ‌کدام انتخاب نشده</span>'
-                '<span class="mut">تانکرهای انتخاب‌شده:</span>'
-                '<select name="action" style="width:auto"><option value="move">انتقال به فاکتور</option>'
-                '<option value="free">برداشتن از فاکتور</option>'
-                '<option value="delete">حذف</option></select>'
-                '<select name="target" id="bulk-target" style="width:auto" onchange="return bkNewInv(this)">'
-                '<option value="">— فاکتور مقصد —</option>%s'
-                '<option value="__new__">＋ ایجاد فاکتور جدید…</option></select>'
-                '<button class="btn">اجرا</button></form>'
-                % (sc_inv, sc_free,
-                   "".join('<option value="%d">%s</option>' % (r["id"], esc(r["number"]))
-                           for r in q("SELECT id,number FROM invoices WHERE closed=0 "
-                                      "ORDER BY id DESC LIMIT 200")))
-                + ('<form method="post" action="/items/bulk" class="actions" '
-                   'onsubmit="return confirm(\'همه تانکرهای همین فهرست (%d تانکر) حذف شوند؟ '
-                   'این کار برگشت‌پذیر نیست.\')">'
-                   '<input type="hidden" name="all" value="1"><input type="hidden" name="action" value="delete">'
-                   '<input type="hidden" name="invoice_id" value="%s"><input type="hidden" name="free" value="%d">'
-                   '<input type="hidden" name="from" value="%s"><input type="hidden" name="to" value="%s">'
-                   '<button class="btn red sm">حذف همه تانکرهای این فهرست</button>'
-                   '<span class="mut">هزینه‌ها و مشخصات تکمیلی آن‌ها هم پاک می‌شود.</span></form>'
-                   % (len(rows), sc_inv, sc_free, esc(sc_from), esc(sc_to)))
-                + new_invoice_panel())
+        back_url = c.path + ("?" + urllib.parse.urlencode({k: v for k, v in c.query.items() if k != "msg"})
+                             if any(k != "msg" for k in c.query) else "")
+        if trash:
+            act_opts = ('<option value="restore">بازگرداندن از سطل بازیافت</option>'
+                        '<option value="purge">حذف همیشگی</option>')
+        else:
+            act_opts = ('<option value="">— نوع عملیات —</option>'
+                        '<option value="move">انتقال به فاکتور</option>'
+                        '<option value="free">برداشتن از فاکتور</option>'
+                        '<option value="delete">انتقال به سطل بازیافت</option>')
+        bar_tpl = ('<form id="bulk" method="post" action="/items/bulk" class="actions bulkbar">'
+                   '<input type="hidden" name="invoice_id" value="%s">'
+                   '<input type="hidden" name="free" value="%d">'
+                   '<input type="hidden" name="back" value="%s">'
+                   '<button type="button" class="btn gray sm" onclick="return bkCheckAll(\'bulk\', true)">انتخاب همه</button>'
+                   '<button type="button" class="btn gray sm" onclick="return bkCheckAll(\'bulk\', false)">هیچ‌کدام</button>'
+                   '<span class="pill" data-count="bulk" data-count-form="bulk">هیچ‌کدام انتخاب نشده</span>'
+                   '<span class="mut">تانکرهای انتخاب‌شده:</span>'
+                   '<select name="action" style="width:auto">' + act_opts + '</select>'
+                   + ("" if trash else
+                      '<select name="target" id="bulk-target" style="width:auto" onchange="return bkNewInv(this)">'
+                      '<option value="">— فاکتور مقصد —</option>%s'
+                      '<option value="__new__">＋ ایجاد فاکتور جدید…</option></select>')
+                   + '<button class="btn">اجرا</button></form>')
+        bulk = bar_tpl % (sc_inv, sc_free, esc(back_url)) if trash else bar_tpl % (
+            sc_inv, sc_free, esc(back_url),
+            "".join('<option value="%d">%s</option>' % (r["id"], esc(r["number"]))
+                    for r in q("SELECT id,number FROM invoices WHERE closed=0 "
+                               "ORDER BY id DESC LIMIT 200")))
+        if trash:
+            bulk += ('<form method="post" action="/items/bulk" class="actions" '
+                     'onsubmit="return confirm(\'همه %d تانکرِ سطل بازیافت بازگردانده شوند؟\')">'
+                     '<input type="hidden" name="all" value="1"><input type="hidden" name="trash" value="1">'
+                     '<input type="hidden" name="action" value="restore">'
+                     '<input type="hidden" name="back" value="/items?trash=1">'
+                     '<button class="btn sm">بازگرداندن همه</button></form>' % len(rows))
+        else:
+            bulk += ('<form method="post" action="/items/bulk" class="actions" '
+                     'onsubmit="return confirm(\'همه %d تانکرِ این فهرست به سطل بازیافت بروند؟ '
+                     '(بعداً قابل بازگرداندن است)\')">'
+                     '<input type="hidden" name="all" value="1"><input type="hidden" name="action" value="delete">'
+                     '<input type="hidden" name="trash" value="0"><input type="hidden" name="back" value="%s">'
+                     '<input type="hidden" name="invoice_id" value="%s"><input type="hidden" name="free" value="%d">'
+                     '<input type="hidden" name="from" value="%s"><input type="hidden" name="to" value="%s">'
+                     '<button class="btn gray sm">انتقال همه به سطل بازیافت</button>'
+                     '<span class="mut">از «سطل بازیافت» قابل بازگرداندن است.</span></form>'
+                     % (len(rows), esc(back_url), sc_inv, sc_free, esc(sc_from), esc(sc_to)))
+        if not trash:
+            bulk += new_invoice_panel()
+
     qs_keep = ("&from=%s&to=%s" % (urllib.parse.quote(sc_from), urllib.parse.quote(sc_to))) \
         if (sc_from or sc_to) else ""
     tab_free = "/items?free=1" + qs_keep
     tab_all = "/items?all=1" + qs_keep
+    n_trash = q("SELECT COUNT(*) c FROM items WHERE COALESCE(deleted_at,'')<>''", one=True)["c"]
     tabs = ('<div class="tabs"><a class="%s" href="%s">بدون فاکتور (پیش‌فرض)</a>'
-            '<a class="%s" href="%s">همه تانکرها</a>' % (
+            '<a class="%s" href="%s">همه تانکرها</a>'
+            '<a class="%s" href="/items?trash=1">سطل بازیافت%s</a>' % (
                 "on" if only_free else "", esc(tab_free),
-                "on" if show_all else "", esc(tab_all)))
+                "on" if show_all and not trash else "", esc(tab_all),
+                "on" if trash else "", (" (%d)" % n_trash) if n_trash else ""))
     if c.query.get("invoice_id"):
         tabs += '<a class="flt on" href="/items?invoice_id=%s">تانکرهای این فاکتور</a>' % esc(c.query["invoice_id"])
     tabs += '<span class="tabsep"></span></div>'
@@ -2388,7 +2441,19 @@ def h_item_view(c, iid):
         crumbs += [("فاکتورها", "/invoices"), (inv["number"], "/invoices/%d" % inv["id"])]
     crumbs.append((it["waybill_no"] or str(it["id"]), None))
 
-    info = ('<p class="mut">تاریخ %s | راننده %s | ترانزیت %s | بارنامه %s | فاکتور %s | مبدا %s</p>'
+    deleted = bool((it["deleted_at"] or "").strip())
+    dbar = ""
+    if deleted:
+        dbar = ('<div class="err" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">'
+                '<b>این تانکر در سطل بازیافت است</b> (حذف‌شده در %s توسط %s) — در فهرست تانکرها '
+                'و جمع فاکتور حساب نمی‌شود.'
+                '<form method="post" action="/items/bulk" style="display:inline">'
+                '<input type="hidden" name="ids" value="%d">'
+                '<input type="hidden" name="action" value="restore">'
+                '<input type="hidden" name="back" value="/items/%d">'
+                '<button class="btn sm">بازگرداندن</button></form></div>'
+                % (esc(it["deleted_at"]), esc(it["deleted_by"] or "—"), it["id"], it["id"]))
+    info = dbar + ('<p class="mut">تاریخ %s | راننده %s | ترانزیت %s | بارنامه %s | فاکتور %s | مبدا %s</p>'
             % (esc(it["date"]), esc(it["driver_name"] or "—"), esc(it["plate"] or "—"),
                esc(it["waybill_no"] or "—"),
                ('<a href="/invoices/%d">%s</a>' % (inv["id"], esc(inv["number"])) if inv else "بدون فاکتور"),
@@ -2590,9 +2655,16 @@ def h_item_recalc(c, iid):
 
 
 def h_items_bulk(c):
+    """عملیات گروهی تانکرها — با اعتبارسنجی سخت‌گیرانه؛ هیچ ورودی ناقصی باعث تغییر داده نمی‌شود."""
     u = c.user
     if not can(u, "item") and not can(u, "invoice"):
         return need(u, "item")
+
+    # برگشت به همان فهرستی که کاربر در آن بود (برای اینکه نتیجه را ببیند)
+    back = (c.g("back") or "").strip()
+    if not back.startswith("/") or back.startswith("//"):
+        back = "/items"
+
     ids = [int(x) for x in c.form.get("ids", "").split(",") if x.strip().isdigit()]
     if c.g("all") == "1":
         where, args = [], []
@@ -2601,6 +2673,10 @@ def h_items_bulk(c):
             args.append(c.gi("invoice_id"))
         if c.g("free"):
             where.append("invoice_id IS NULL")
+        if c.g("trash"):
+            where.append("COALESCE(deleted_at,'')<>''")
+        else:
+            where.append("COALESCE(deleted_at,'')=''")
         for val, op in ((c.g("from"), ">="), (c.g("to"), "<=")):
             if val:
                 try:
@@ -2614,33 +2690,89 @@ def h_items_bulk(c):
         ids = [r["id"] for r in q("SELECT id FROM items" + (" WHERE " + " AND ".join(where) if where else ""),
                                   tuple(args))]
     if not ids:
-        return msg_ok(c, "/items", "هیچ تانکری انتخاب نشده بود.")
-    action = c.g("action")
+        return msg_ok(c, back, "هیچ تانکری انتخاب نشده بود؛ هیچ تغییری انجام نشد.")
+
+    action = (c.g("action") or "").strip()
     target = c.gi("target") or None
-    if action == "move" and not target:
-        return msg_ok(c, "/items", "فاکتور مقصد انتخاب نشده؛ یا از فهرست انتخاب کنید یا با "
-                                  "«ایجاد فاکتور جدید» فاکتور بسازید.")
+
+    # ── اعتبارسنجی قبل از هر تغییری ──
+    if action not in ("move", "free", "delete", "restore", "purge"):
+        return msg_ok(c, back, "نوع عملیات مشخص نشد؛ هیچ تغییری انجام نشد. "
+                              "یکی از گزینه‌های «انتقال»، «برداشتن از فاکتور» یا «حذف» را انتخاب کنید.")
+    if action == "move":
+        if not target:
+            return msg_ok(c, back, "فاکتور مقصد انتخاب نشده؛ هیچ تانکری منتقل نشد. "
+                                  "اول از آبشاری «فاکتور مقصد» فاکتور را انتخاب کنید "
+                                  "(یا «＋ ایجاد فاکتور جدید…» را بزنید).")
+        dest = q("SELECT * FROM invoices WHERE id=?", (target,), one=True)
+        if not dest:
+            return msg_ok(c, back, "فاکتور مقصد پیدا نشد؛ هیچ تانکری منتقل نشد.")
+        if dest["closed"]:
+            return msg_ok(c, back, "فاکتور مقصد «%s» بسته است؛ اول آن را باز کنید." % dest["number"])
+    if action == "purge" and u["role"] != "admin":
+        return need(u, "delete")
+
+    # ── اجرا ──
     done = 0
+    skipped = 0
     for iid in ids:
-        old_inv = item_invoice(iid)
-        if action == "delete" and can(u, "delete"):
+        row = q("SELECT * FROM items WHERE id=?", (iid,), one=True)
+        if not row:
+            skipped += 1
+            continue
+        trashed = bool((row["deleted_at"] or "").strip()) if "deleted_at" in row.keys() else False
+        old_inv = row["invoice_id"]
+        if action == "delete":
+            if trashed:
+                skipped += 1
+                continue
+            ex("UPDATE items SET deleted_at=?, deleted_by=? WHERE id=?",
+               (J.fmt(J.today_j()), u["username"], iid))
+            recalc_many(old_inv)
+            done += 1
+        elif action == "restore":
+            if not trashed:
+                skipped += 1
+                continue
+            ex("UPDATE items SET deleted_at='', deleted_by='' WHERE id=?", (iid,))
+            recalc_many(old_inv)
+            done += 1
+        elif action == "purge":
             ex("DELETE FROM item_costs WHERE item_id=?", (iid,))
             ex("DELETE FROM item_field_values WHERE item_id=?", (iid,))
             ex("DELETE FROM items WHERE id=?", (iid,))
             recalc_many(old_inv)
+            done += 1
         elif action == "move":
-            ex("UPDATE items SET invoice_id=? WHERE id=?", (target, iid))
+            if old_inv == target:
+                skipped += 1
+                continue
+            ex("UPDATE items SET invoice_id=?, deleted_at='', deleted_by='' WHERE id=?", (target, iid))
             calc.apply_costs(iid)
             recalc_many(old_inv, target)
             done += 1
         elif action == "free":
+            if not old_inv:
+                skipped += 1
+                continue
             ex("UPDATE items SET invoice_id=NULL WHERE id=?", (iid,))
             calc.apply_costs(iid)
             recalc_many(old_inv)
             done += 1
-        else:
-            done += 1
-    return msg_ok(c, "/items", "عملیات روی %d تانکر انجام شد." % len(ids))
+
+    names = {"move": "منتقل شد", "free": "از فاکتور برداشته شد", "delete": "به سطل بازیافت رفت",
+             "restore": "بازگردانده شد", "purge": "برای همیشه حذف شد"}
+    msg = "%d تانکر %s." % (done, names[action])
+    if skipped:
+        msg += " (%d مورد لازم نبود یا در وضعیت دیگری بود.)" % skipped
+    if done == 0:
+        msg = "هیچ تغییری انجام نشد؛ موارد انتخاب‌شده در وضعیت مناسب این عملیات نبودند."
+    if action == "move" and done:
+        dest = q("SELECT number FROM invoices WHERE id=?", (target,), one=True)
+        msg = "%d تانکر به فاکتور %s منتقل شد." % (done, dest["number"] if dest else target)
+    if action == "delete" and done:
+        msg += " از فهرست تانکرها → «سطل بازیافت» می‌توانید بازگردانید."
+    return msg_ok(c, back, msg)
 
 
 # ---------------- قراردادها ----------------
@@ -4688,7 +4820,7 @@ def h_invoice_print(c, iid):
     con = q("SELECT * FROM contracts WHERE id=?", (inv["contract_id"],), one=True)
     customer = acc_name(con["party_account_id"]) if con else "—"
     producer = acc_name(inv["producer_account_id"])
-    items = q("SELECT * FROM items WHERE invoice_id=? ORDER BY date, id", (inv["id"],))
+    items = q("SELECT * FROM items WHERE invoice_id=? AND COALESCE(deleted_at,'')='' ORDER BY date, id", (inv["id"],))
     ids = [it["id"] for it in items]
 
     costs = []

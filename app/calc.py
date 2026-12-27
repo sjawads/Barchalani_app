@@ -178,7 +178,7 @@ def recalc_invoice(invoice_id):
     inv = q("SELECT * FROM invoices WHERE id=?", (invoice_id,), one=True)
     if not inv:
         return
-    items = q("SELECT * FROM items WHERE invoice_id=?", (invoice_id,))
+    items = q("SELECT * FROM items WHERE invoice_id=? AND COALESCE(deleted_at,'')=''", (invoice_id,))
     tot = dict(afn_customer=0, usd_customer=0, afn_producer=0, usd_producer=0, kg=0, phys=0)
     for it in items:
         t = item_totals(it["id"])
