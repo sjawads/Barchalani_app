@@ -176,6 +176,8 @@ label{display:block;font-size:12.2px;font-weight:500;color:#475569;margin-bottom
 .ss-list{list-style:none;margin:0;padding:0;overflow:auto;flex:1 1 auto}
 .ss-it{display:flex;justify-content:space-between;gap:8px;padding:6px 9px;border-radius:8px;
   font-size:13px;cursor:pointer;color:#1e293b}
+/* گزینه‌های فیلترشده باید واقعاً پنهان شوند (display:flex قاعده [hidden] را باطل می‌کرد) */
+.ss-it[hidden],.ss-grp[hidden],.ss-empty[hidden]{display:none!important}
 .ss-it.act{background:#e6f4f3}
 .ss-it[aria-selected="true"]{background:var(--acc);color:#fff}
 .ss-grp{font-size:11px;font-weight:700;color:#0d6b7a;padding:6px 9px 2px;cursor:default}
@@ -584,6 +586,24 @@ APP_JS = r"""
     });
   }
 
+  // برگشت با دکمه «بازگشت»ِ مرورگر: صفحه از حافظه/کش مرورگر با وضعیت قدیمی فرم
+  // (تیک‌های تانکرها) برمی‌گشت. در این حالت صفحه از سرور نو می‌شود تا وضعیت تازه دیده شود.
+  window.addEventListener('pageshow', function (e) {
+    if (e.persisted && !window.__bkReloaded) { window.__bkReloaded = 1; location.reload(); }
+  });
+  try {
+    var _nav = performance.getEntriesByType('navigation')[0];
+    if (_nav && _nav.type === 'back_forward') {
+      var _k = 'bk-back-reload:' + location.pathname + location.search;
+      if (sessionStorage.getItem(_k) !== '1') {
+        sessionStorage.setItem(_k, '1');
+        location.reload();
+      } else {
+        sessionStorage.removeItem(_k);
+      }
+    }
+  } catch (err) { }
+
   function init() {
     bindChecks();
     bindMoney();
@@ -617,7 +637,15 @@ APP_JS = r"""
           var v = parseFloat((inp.value || '').replace(/,/g, ''));
           if (isNaN(v)) v = 0;
           var n = inp.getAttribute('name') || '';
-          if (n.indexOf('afn_') === 0) a += v;
+          if (n.indexOf('coef_') === 0) {
+            var cur2 = inp.getAttribute('data-cur') || 'USD';
+            var w2 = parseFloat(inp.getAttribute('data-w') || '0') || 0;
+            var amt2 = v * w2 / 1000;
+            if (cur2 === 'USD') u += amt2; else a += amt2;
+            var o2 = inp.parentNode.querySelector('[data-pt]');
+            if (o2) o2.textContent = fmt(amt2);
+          }
+          else if (n.indexOf('afn_') === 0) a += v;
           else if (n.indexOf('usd_') === 0) u += v;
           else if (n.indexOf('kg_') === 0) k += v;
         });
@@ -1732,6 +1760,14 @@ def h_invoices_recalc(c):
     return msg_ok(c, "/invoices", "جمع %d فاکتور بازمحاسبه شد." % n)
 
 
+def inv_rate_of(invoice_id):
+    """میانگین نرخ ارز تانکرهای فاکتور (برای تبدیل فی تن افغانی به دالر)."""
+    items = q("SELECT * FROM items WHERE invoice_id=? AND COALESCE(deleted_at,'')=''", (invoice_id,))
+    rates = [float(calc.usd_rate_for(it) or 0) for it in items]
+    rates = [r for r in rates if r]
+    return (sum(rates) / len(rates)) if rates else 0
+
+
 def h_invoice_view(c, iid):
     u = c.user
     if not u:
@@ -1745,12 +1781,22 @@ def h_invoice_view(c, iid):
     inv_con = q("SELECT * FROM contracts WHERE id=?", (inv["contract_id"],), one=True) if inv["contract_id"] else None
     usd_mode = bool(inv_con and inv_con["calc_type"] in calc.CUSTOMER_USD_MODES)
     irows = []
+    pt_sum = dict(usd=0.0, afn=0.0, afn_usd=0.0)
     for it in items:
         t = calc.item_totals(it["id"])
+        pt_sum["usd"] += t.get("pt_usd", 0)
+        pt_sum["afn"] += t.get("pt_afn", 0)
+        pt_sum["afn_usd"] += t.get("pt_afn_usd", 0)
+        _cp = []
+        if t.get("pt_coef_usd"):
+            _cp.append("%s $/تن" % money(t["pt_coef_usd"]))
+        if t.get("pt_coef_afn"):
+            _cp.append("%s ؋/تن" % money(t["pt_coef_afn"]))
         afn_val = t["afn_customer"]
         irows.append(dict(id=it["id"], date=it["date"], plate=esc(it["plate"]), driver=esc(it["driver_name"]),
                           prod=esc(prod_name(it["product_id"])), wb=money(it["waybill_weight"]),
                           w=money(it["product_weight"]), lit=money(it["liters"]),
+                          pt=(" + ".join(_cp) if _cp else "—"),
                           afn=money(afn_val), usd=money(t["usd_customer"]),
                           rate=money(t["rate"]) if usd_mode and t["rate"] else "—",
                           ph=money(t["phys_kg"]),
@@ -1758,7 +1804,7 @@ def h_invoice_view(c, iid):
     icols = [("link", "بارنامه", "", True), ("date", "تاریخ"), ("plate", "ترانزیت"),
              ("driver", "راننده"), ("prod", "نوع بار"), ("wb", "وزن بارنامه", "num"),
              ("w", "وزن محصولی", "num"), ("lit", "لیتراژ", "num"),
-             ("afn", "هزینه مشتری (افغانی)", "num")]
+             ("pt", "ضریب فی تن", "num"), ("afn", "هزینه مشتری (افغانی)", "num")]
     if usd_mode:
         icols.append(("rate", "نرخ ارز", "num"))
     icols += [("usd", "دالری", "num"), ("ph", "جنسی (کیلو)", "num")]
@@ -1772,6 +1818,18 @@ def h_invoice_view(c, iid):
             '<div class="kpi"><span class="mut">بدهی جنسی (کیلو)</span><b>%s</b></div></div>'
             % (len(items), money(inv["total_kg"]), money(inv["total_afn_customer"]),
                money(inv["total_usd_customer"]), money(inv["total_afn_producer"]), money(inv["total_phys_kg"])))
+    if pt_sum["usd"] or pt_sum["afn"]:
+        _pt = ""
+        if pt_sum["usd"]:
+            _pt += ('<div class="kpi"><span class="mut">مجموع فی تن (دالری)</span><b>%s</b></div>'
+                    % money(pt_sum["usd"]))
+        if pt_sum["afn"]:
+            _pt += ('<div class="kpi"><span class="mut">مجموع فی تن (افغانی)%s</span><b>%s</b></div>'
+                    % (" — به دالر تبدیل شد" if pt_sum["afn_usd"] else "", money(pt_sum["afn"])))
+            _pt += ('<div class="kpi"><span class="mut">معادل دالری فی تن افغانی (نرخ روز)</span><b>%s</b></div>'
+                    % money(pt_sum["afn_usd"] if pt_sum["afn_usd"] else
+                            (pt_sum["afn"] / (inv_rate_of(inv["id"]) or 1))))
+        head = (head[:-len("</div>")] + _pt + "</div>") if head.endswith("</div>") else head + _pt
     info = ('<p class="mut">تاریخ: %s | قرارداد: %s | محصول‌کننده: %s %s</p>'
             % (esc(inv["date"]), esc(contract_name(inv["contract_id"])),
                esc(acc_name(inv["producer_account_id"])),
@@ -2579,9 +2637,10 @@ def h_item_view(c, iid):
               ("معادل دالری هزینه‌های افغانی", money(t["usd_equiv"]))]
              if t["rate"] and t["afn_customer_raw"] else [])) + "</div>"
 
-    costs = q("""SELECT ic.*, ct.name, ct.currency, ct.is_auto FROM item_costs ic
+    costs = q("""SELECT ic.*, ct.name, ct.currency, ct.is_auto, ct.rule FROM item_costs ic
                  JOIN cost_types ct ON ct.id=ic.cost_type_id WHERE ic.item_id=? ORDER BY ct.sort, ic.id""",
               (it["id"],))
+    _bw = calc.base_weight(it)
     can_edit = can(u, "cost")
     unit_of = {"AFN": "افغانی", "USD": "دالر", "KG": "کیلو"}
 
@@ -2606,7 +2665,26 @@ def h_item_view(c, iid):
                     and abs(float(r["amount_usd"] or 0)) > 0.0001):
                 cur = "USD"          # قرارداد «تبدیل به دالر»: مقدار در ستون دالری است
             val = {"AFN": r["amount_afn"], "USD": r["amount_usd"], "KG": r["qty_kg"]}[cur]
+            is_pt = r["rule"] in calc.PT_RULES
             pill = "<span class='pill r'>دستی</span>" if r["manual"] else "<span class='pill'>خودکار</span>"
+            if is_pt:
+                # در ردیف «فی تن» عددِ خانه «ضریب» است: مبلغ = ضریب × وزن ÷ 1000
+                amt, coef = calc.per_ton_amount(r, _bw)
+                cu = "USD" if r["rule"] == "per_ton_usd" else "AFN"
+                if can_edit:
+                    cell = ('<input class="num" inputmode="decimal" autocomplete="off" name="coef_%d" '
+                            'data-cur="%s" data-w="%s" value="%s" title="ضریب فی تن؛ مبلغ = ضریب × وزن ÷ 1000">'
+                            '<span class="mut" style="font-size:11px;display:block">= '
+                            '<b data-pt>%s</b> %s</span>'
+                            % (r["id"], cu, _bw, ("%g" % round(float(coef or 0), 4)), money(amt),
+                               "دالر" if cu == "USD" else "افغانی"))
+                else:
+                    cell = ('<b>%s</b> <span class="mut" style="font-size:11px">(ضریب %s)</span>'
+                            % (money(amt), money(coef)))
+                trs.append('<tr><td>%s <span class="mut" style="font-size:10px">ضریب فی تن</span></td>'
+                           '<td class="n">%s</td><td style="width:52px">%s</td></tr>'
+                           % (esc(r["name"]), cell, pill))
+                continue
             if can_edit:
                 field = {"AFN": "afn_%d", "USD": "usd_%d", "KG": "kg_%d"}[cur] % r["id"]
                 cell = ('<input class="num" inputmode="decimal" autocomplete="off" name="%s" value="%s">'
@@ -2665,7 +2743,7 @@ def save_cost_inputs(c, iid):
     """مقادیر فرم هزینه‌ها را ذخیره می‌کند (بدون بازمحاسبه فاکتور)."""
     ids = set()
     for k in list(c.form.keys()):
-        for pre in ("afn_", "usd_", "kg_"):
+        for pre in ("afn_", "usd_", "kg_", "coef_"):
             if k.startswith(pre) and k[len(pre):].isdigit():
                 ids.add(int(k[len(pre):]))
     for cid in ids:
@@ -2674,6 +2752,22 @@ def save_cost_inputs(c, iid):
             continue
         afn, usd, kg = float(cur["amount_afn"] or 0), float(cur["amount_usd"] or 0), float(cur["qty_kg"] or 0)
         touched = False
+        # ردیف «فی تن»: ورودی ضریب است، مبلغ از ضریب × وزن ÷ 1000 ساخته می‌شود
+        ck = "coef_%d" % cid
+        if ck in c.form:
+            rule = q("""SELECT ct.rule FROM item_costs ic JOIN cost_types ct ON ct.id=ic.cost_type_id
+                        WHERE ic.id=?""", (cid,), one=True)
+            if rule and rule["rule"] in calc.PT_RULES:
+                row = q("SELECT * FROM items WHERE id=?", (iid,), one=True)
+                coef = c.gf(ck)
+                amt = round(coef * calc.base_weight(row) / calc.TON, 2) if row else 0.0
+                if rule["rule"] == "per_ton_usd":
+                    usd = amt
+                else:
+                    afn = amt
+                ex("UPDATE item_costs SET amount_afn=?,amount_usd=?,qty_kg=?,coef=?,manual=1 WHERE id=?",
+                   (afn, usd, kg, coef, cid))
+                continue
         for pre, val in (("afn_", afn), ("usd_", usd), ("kg_", kg)):
             key = "%s%d" % (pre, cid)
             if key in c.form:
@@ -2899,6 +2993,12 @@ def h_contracts(c):
                          afn=money(bal["afn"]), usd=money(bal["usd"]),
                          st="<span class='pill r'>بسته</span>" if r["closed"] else "<span class='pill g'>باز</span>",
                          act=('<a class="btn sm gray" href="/contracts/edit/%d">ویرایش</a> ' % r["id"]
+                              + ('<a class="btn sm gray" href="/contracts/%d/recalc" '
+                                 'title="هزینه همه تانکرهای فاکتورهای این قرارداد از نو ساخته می‌شود'
+                                 ' (ردیف‌های دستی حفظ می‌شود)" '
+                                 'onclick="return confirm(\'هزینه همه تانکرهای فاکتورهای این قرارداد از نو '
+                                 'ساخته شود؟ مقادیر دستی حفظ می‌شود.\')">بازمحاسبه</a> ' % r["id"]
+                                 if can(u, "masters") else "")
                               + ('<form method="post" action="/contracts/open" style="display:inline">'
                                  '<input type="hidden" name="id" value="%d">'
                                  '<button class="btn sm gray">بازکردن</button></form>' % r["id"]
@@ -2916,12 +3016,7 @@ def h_contracts(c):
                                    ("afn", "مانده افغانی", "num"), ("usd", "مانده دالری", "num"),
                                    ("st", "وضعیت", "", True), ("act", "", "", True)])
             + ('<div class="actions"><a class="btn" href="/contracts/new">قرارداد جدید</a>'
-               + "".join('<a class="btn gray" href="/contracts/%d/recalc" '
-                         'onclick="return confirm(\'هزینه همه تانکرهای فاکتورهای این قرارداد از نو ساخته شود؟ '
-                         'مقادیر دستی حفظ می‌شود.\')">بازمحاسبه «%s»</a>'
-                         % (r["id"], esc(r["name"]))
-                         for r in q("SELECT id,name FROM contracts WHERE closed=0"))
-               + '</div>' if can(u, "masters") else ""))
+               '</div>' if can(u, "masters") else ""))
     return ("html", layout(u, "قراردادها", body, "/contracts", c.query.get("msg")))
 
 
@@ -3002,6 +3097,12 @@ def contract_form(ct=None):
          '<input type="checkbox" name="physical_in_per_ton" value="1"%s style="width:auto"> '
          'بله (اگر خاموش باشد، در فاکتور فقط هزینه فی تن می‌آید)</label></div>'
          % (" checked" if ct.get("physical_in_per_ton", 1) else "")),
+        ('<div class="f"><label>فی تن افغانی</label>'
+         '<label style="display:flex;gap:7px;align-items:center;font-weight:400;color:#1e293b">'
+         '<input type="checkbox" name="pt_afn_to_usd" value="1"%s style="width:auto"> '
+         'به دالر به نرخ روز تبدیل شود (بدهی مشتری دالری حساب می‌شود)</label>'
+         '<span class="mut" style="font-size:11.5px">اگر خاموش باشد، فی تن افغانی بدهی افغانی مشتری می‌ماند.</span></div>'
+         % (" checked" if ct.get("pt_afn_to_usd", 1) else "")),
     ], hidden={"id": ct.get("id", "")})
 
 
@@ -3037,11 +3138,12 @@ def h_contract_save(c):
             c.gf("cost_per_ton_afn"), c.gf("freight_afn_per_kg"), c.gf("freight_usd_per_kg"),
             c.gf("license_comm_per_kg"), c.gf("barchalan_comm"), c.gf("sarraf_comm"),
             c.gf("misc_afn"), c.gf("misc_usd"), c.gf("escort"), c.gf("bascule"), c.g("note"),
-            1 if c.g("physical_in_per_ton") else 0)
+            1 if c.g("physical_in_per_ton") else 0, 1 if c.g("pt_afn_to_usd") else 0)
     if c.gi("id"):
         ex("""UPDATE contracts SET name=?,party_account_id=?,calc_type=?,cost_per_ton_usd=?,cost_per_ton_afn=?,
               freight_afn_per_kg=?,freight_usd_per_kg=?,license_comm_per_kg=?,barchalan_comm=?,sarraf_comm=?,
-              misc_afn=?,misc_usd=?,escort=?,bascule=?,note=?,physical_in_per_ton=? WHERE id=?""",
+              misc_afn=?,misc_usd=?,escort=?,bascule=?,note=?,physical_in_per_ton=?,
+              pt_afn_to_usd=? WHERE id=?""",
            args + (c.gi("id"),))
         n = recalc_contract_items(c.gi("id"))
         return msg_ok(c, "/contracts",
@@ -3049,7 +3151,7 @@ def h_contract_save(c):
     else:
         ex("""INSERT INTO contracts(name,party_account_id,calc_type,cost_per_ton_usd,cost_per_ton_afn,
               freight_afn_per_kg,freight_usd_per_kg,license_comm_per_kg,barchalan_comm,sarraf_comm,
-              misc_afn,misc_usd,escort,bascule,note,physical_in_per_ton) VALUES(""" + ",".join("?" * 16) + ")", args)
+              misc_afn,misc_usd,escort,bascule,note,physical_in_per_ton,pt_afn_to_usd) VALUES(""" + ",".join("?" * 17) + ")", args)
     return msg_ok(c, "/contracts", "قرارداد ذخیره شد.")
 
 
@@ -5035,7 +5137,7 @@ def h_invoice_print(c, iid):
     costs = []
     if ids:
         ph = ",".join("?" * len(ids))
-        costs = q("""SELECT ic.*, ct.name, ct.currency, ct.sort, ct.id cid FROM item_costs ic
+        costs = q("""SELECT ic.*, ct.name, ct.currency, ct.sort, ct.rule, ct.id cid FROM item_costs ic
                      JOIN cost_types ct ON ct.id=ic.cost_type_id
                      WHERE ic.side='customer' AND ic.item_id IN (%s)
                      ORDER BY ct.sort, ct.id""" % ph, tuple(ids))
@@ -5043,9 +5145,21 @@ def h_invoice_print(c, iid):
     for r in costs:
         cell[(r["item_id"], r["cid"])] = r
 
+    # ردیف‌های «فی تن»: عددِ ردیف ضریب است؛ مبلغ = ضریب × وزن ÷ 1000
+    _bw = {it["id"]: calc.base_weight(it) for it in items}
+    pt_map, pt_coefs = {}, {}
+    for r in costs:
+        if r["rule"] in calc.PT_RULES:
+            _amt, _cf = calc.per_ton_amount(r, _bw.get(r["item_id"], 0))
+            pt_map[(r["item_id"], r["cid"])] = _amt
+            pt_coefs[(r["item_id"], r["cid"])] = (_cf, "USD" if r["rule"] == "per_ton_usd" else "AFN")
+
     def amount(row, cur):
         if row is None:
             return 0.0
+        if (row["item_id"], row["cid"]) in pt_map:
+            _v = pt_map[(row["item_id"], row["cid"])]
+            return _v if (cur == "USD" if row["currency"] == "USD" else cur == "AFN") else 0.0
         if cur == "USD":
             return float(row["amount_usd"] or 0)
         if cur == "KG":
@@ -5101,7 +5215,8 @@ def h_invoice_print(c, iid):
           "<th rowspan='2'>ترانزیت</th>"
           + "".join("<th rowspan='2'>%s</th>" % esc(d["name"]) for d in pdefs)
           + "<th rowspan='2'>وزن<br>بارنامه</th>"
-          "<th rowspan='2'>وزن<br>سیمیر</th>")
+          "<th rowspan='2'>وزن<br>سیمیر</th>"
+          + ("<th rowspan='2'>ضریب<br>فی تن</th>" if pt_coefs else ""))
     h2 = ""
     if c_afn:
         h1 += "<th colspan='%d' class='grp afn'>هزینه‌های افغانی</th>" % len(c_afn)
@@ -5128,6 +5243,12 @@ def h_invoice_print(c, iid):
             tds += "<td>%s</td>" % esc(pvals.get((it["id"], d["id"])) or "—")
         tds += ("<td class='n'>%s</td><td class='n'>%s</td>"
                 % (money(it["waybill_weight"]), money(it["product_weight"])))
+        if pt_coefs:
+            _cp = []
+            for (iid2, _cid2), (cf, cu2) in pt_coefs.items():
+                if iid2 == it["id"] and cf:
+                    _cp.append("%s %s" % (money(cf), "$" if cu2 == "USD" else "؋"))
+            tds += "<td class='n'>%s</td>" % (" / ".join(_cp) if _cp else "—")
         row_a = 0.0
         row_pt = 0.0
         for cid, _nm in c_afn:
@@ -5142,15 +5263,17 @@ def h_invoice_print(c, iid):
         for cid, _nm in c_kg:
             v = amount(cell.get((it["id"], cid)), "KG")
             tds += "<td class='n'>%s</td>" % (money(v) if abs(v) > 0.0001 else "")
-        t_afn += row_a
+        t_afn += row_a - (row_pt if (con and con["calc_type"] == "per_ton" and con["pt_afn_to_usd"]) else 0)
         t_usd += sum(amount(cell.get((it["id"], cid)), "USD") for cid, _ in c_usd)
         t_kg += sum(amount(cell.get((it["id"], cid)), "KG") for cid, _ in c_kg)
+        _conv = bool(con and con["calc_type"] == "per_ton" and con["pt_afn_to_usd"])
         if has_row_total:
-            tds += "<td class='n rt'><b>%s</b></td>" % money(row_a)
+            # فی تن افغانیِ تبدیل‌شده جزء بدهی افغانی نیست
+            tds += "<td class='n rt'><b>%s</b></td>" % money(row_a - (row_pt if _conv else 0))
         row_eq = 0.0
         if usd_mode:
             rt = rate_of.get(it["id"]) or 0
-            row_eq = round((row_a - row_pt) / rt, 2) if rt else 0.0
+            row_eq = round((row_a if _conv else (row_a - row_pt)) / rt, 2) if rt else 0.0
             tds += "<td class='n'>%s</td><td class='n'><b>%s</b></td>" % (
                 money(rt) if rt else "—", money(row_eq))
             t_eq.append(row_eq)
@@ -5159,6 +5282,8 @@ def h_invoice_print(c, iid):
     foot_cells.append("<td class='ix'></td><td colspan='%d'>مجموع</td>" % (3 + len(pdefs)))
     foot_cells.append("<td class='n'>%s</td>" % money(sum(float(it["waybill_weight"] or 0) for it in items)))
     foot_cells.append("<td class='n'>%s</td>" % money(sum(float(it["product_weight"] or 0) for it in items)))
+    if pt_coefs:
+        foot_cells.append("<td class='n'>—</td>")
     foot_cells.append("".join("<td class='n'>%s</td>" % money(sum(amount(cell.get((i, cid)), "AFN") for i in ids))
                               for cid, _ in c_afn))
     foot_cells.append("".join("<td class='n'>%s</td>" % money(sum(amount(cell.get((i, cid)), "USD") for i in ids))
@@ -5225,10 +5350,16 @@ def h_invoice_print(c, iid):
         small = "<div class='brk'>" + " + ".join("%s: %s" % (esc(a), money(v)) for a, v in lines_a) + "</div>"
     pt_note = ""
     if con and con["calc_type"] == "per_ton" and usd_mode:
-        pt_note = ('<p class="ptn">توجه: از مجموع هزینه‌های افغانی، مبلغ <b>%s</b> افغانی '
-                   '(تناژ × هزینه فی تن افغانی) بدهی افغانی مشتری است و بقیه هزینه‌های افغانی '
-                   'با نرخ ارز هر تانکر به دالر تبدیل شده است.</p>'
-                   % money(inv["total_afn_customer"]))
+        if con["pt_afn_to_usd"]:
+            pt_note = ('<p class="ptn">توجه: این قرارداد «فی تن» است؛ عدد ستون فی تن یک '
+                       '<b>ضریب</b> است و مبلغ هر تانکر = ضریب × وزن ÷ 1000. '
+                       'هزینه فی تن افغانی طبق تنظیم قرارداد به نرخ ارز همان روز به دالر '
+                       'تبدیل شده و در بدهی دالری مشتری حساب است.</p>')
+        else:
+            pt_note = ('<p class="ptn">توجه: از مجموع هزینه‌های افغانی، مبلغ <b>%s</b> افغانی '
+                       '(ضریب فی تن افغانی × وزن ÷ 1000) بدهی افغانی مشتری است و بقیه هزینه‌های '
+                       'افغانی با نرخ ارز هر تانکر به دالر تبدیل شده است.</p>'
+                       % money(sum(float(r["amount_afn"] or 0) for r in costs if r["cid"] in pt_afn_ids)))
     if True:
         boxes = ""
         if not usd_bill and abs(float(inv["total_afn_customer"] or 0)) > 0.0001:

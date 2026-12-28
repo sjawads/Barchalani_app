@@ -221,14 +221,55 @@ def main():
     _, u_usd = per_row("per_ton_usd")
     check("فی تن دالری = وزن ÷ ۱۰۰۰ × نرخ دالری", abs(u_usd - w / 1000 * 100) < 0.02, u_usd)
     check("فی تن افغانی = وزن ÷ ۱۰۰۰ × نرخ افغانی", abs(a_afn - w / 1000 * 400) < 0.02, a_afn)
-    check("بدهی افغانی مشتری = فقط فی تن افغانی", abs(tc["afn_customer"] - a_afn) < 0.02, tc["afn_customer"])
-    other_afn = tc["afn_customer_raw"] - tc["afn_customer"]   # همه افغانی‌ها به‌جز فی تن افغانی
+    check("عدد ستون فی تن «ضریب» است و مبلغ = ضریب × وزن ÷ 1000",
+          abs(tc["pt_coef_usd"] - 100) < 0.001 and abs(tc["pt_coef_afn"] - 400) < 0.001,
+          dict(usd=tc["pt_coef_usd"], afn=tc["pt_coef_afn"]))
+    other_afn = tc["afn_customer_raw"]   # افغانی‌های دیگر (بدون ضریب فی تن)
+    check("فی تن افغانی به نرخ روز به دالر تبدیل می‌شود (بدهی افغانی مشتری صفر)",
+          abs(tc["afn_customer"]) < 0.02 and abs(tc["usd_customer"] - (u_usd + a_afn / rate + other_afn / rate)) < 0.05,
+          dict(got=tc["usd_customer"], exp=u_usd + a_afn / rate + other_afn / rate, a_afn=a_afn, rate=rate))
     check("همه ردیف‌های افغانی دیگر (باسکول ۶۵۰۰ + محصولی دستی ۴۰۰۰۰) با نرخ ارز به دالر می‌شوند",
-          abs(tc["usd_customer"] - (u_usd + other_afn / rate)) < 0.05 and other_afn >= 6500,
-          dict(got=tc["usd_customer"], exp=u_usd + other_afn / rate, other_afn=other_afn, rate=rate))
+          other_afn >= 6500, other_afn)
     check("سمت محصول‌کننده مثل بقیه فاکتورها افغانی است", tc["afn_producer"] > 0)
     check("کرایه دالری سمت محصول‌کننده دالری می‌ماند", tc["usd_producer"] > 0)
-    check("تبدیل‌نشدن فی تن افغانی به دالر", tc["usd_equiv"] < tc["afn_customer_raw"] / rate)
+    # خاموش‌کردن سوییچ: فی تن افغانی بدهی افغانی می‌ماند
+    ex("UPDATE contracts SET pt_afn_to_usd=0 WHERE id=?", (cid,))
+    calc.apply_costs(iid)
+    t_off = calc.item_totals(iid)
+    check("با خاموش‌کردن سوییچ، فی تن افغانی بدهی افغانی مشتری می‌ماند",
+          abs(t_off["afn_customer"] - a_afn) < 0.02, t_off["afn_customer"])
+    ex("UPDATE contracts SET pt_afn_to_usd=1 WHERE id=?", (cid,))
+    calc.apply_costs(iid)
+    check("سوییچ که روشن شد، دوباره به دالر تبدیل می‌شود",
+          abs(calc.item_totals(iid)["afn_customer"]) < 0.02)
+
+    # ویرایش «ضریب فی تن» از فرم تانکر: ورودی فرم ضریب است، نه مبلغ
+    class _FC:
+        def __init__(self, form):
+            self.form = form
+            self.user = q("SELECT * FROM users WHERE username='admin'", one=True)
+
+        def g(self, k, d=""):
+            return self.form.get(k, d)
+
+        def gf(self, k, d=0.0):
+            try:
+                return float(str(self.form.get(k, d)).replace(",", "") or d)
+            except (TypeError, ValueError):
+                return d
+
+    _ptrow = q("SELECT id FROM item_costs WHERE item_id=? AND cost_type_id=? AND side='customer'",
+               (iid, per["per_ton_usd"]), one=True)
+    server.save_cost_inputs(_FC({"coef_%d" % _ptrow["id"]: "150"}), iid)
+    _r2 = q("SELECT amount_usd, coef, manual FROM item_costs WHERE id=?", (_ptrow["id"],), one=True)
+    check("ویرایش ضریب در فرم تانکر → مبلغ = ضریب × وزن ÷ ۱۰۰۰ (نه جمع ضریب)",
+          abs(_r2["coef"] - 150) < 0.001 and abs(_r2["amount_usd"] - w / 1000 * 150) < 0.05,
+          dict(_r2))
+    ex("DELETE FROM item_costs WHERE item_id=? AND cost_type_id=?", (iid, per["per_ton_usd"]))
+    calc.apply_costs(iid)
+    check("بازمحاسبه، ضریب قرارداد را برمی‌گرداند",
+          abs(q("SELECT coef FROM item_costs WHERE item_id=? AND cost_type_id=? AND side='customer'",
+                (iid, per["per_ton_usd"]), one=True)["coef"] - 100) < 0.001)
 
     ex("UPDATE items SET charge_on_waybill=1 WHERE id=?", (iid,))
     calc.apply_costs(iid)

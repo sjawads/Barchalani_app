@@ -40,13 +40,14 @@ def compute_rows(item):
     ct = (contract["calc_type"] if contract else "by_cost")
     rows = []
 
-    def add(name, rule, currency, side, afn=0.0, usd=0.0, kg=0.0):
+    def add(name, rule, currency, side, afn=0.0, usd=0.0, kg=0.0, coef=0.0):
         c = q("SELECT * FROM cost_types WHERE name=? AND active=1", (name,), one=True)
         if not c:
             return
         for s in (["customer", "producer"] if c["side"] == "both" else [c["side"]]):
             rows.append(dict(cost_type_id=c["id"], name=c["name"], rule=rule, currency=c["currency"],
-                             side=s, amount_afn=round(afn, 2), amount_usd=round(usd, 2), qty_kg=round(kg, 3)))
+                             side=s, amount_afn=round(afn, 2), amount_usd=round(usd, 2),
+                             qty_kg=round(kg, 3), coef=round(coef, 6)))
 
     if product is None:
         return rows
@@ -97,12 +98,15 @@ def compute_rows(item):
         if contract:
             # بدهی مشتری = تناژ × هزینه فی تن؛ هر کدام از دو نرخ که پر باشد حساب می‌شود
             # (فی تن دالری → بدهی دالری، فی تن افغانی → بدهی افغانی)
-            if float(contract["cost_per_ton_usd"] or 0) > 0:
+            # عددِ واردشده «ضریب» است: مبلغ هر تانکر = ضریب × وزن ÷ 1000
+            c_usd = float(contract["cost_per_ton_usd"] or 0)
+            c_afn = float(contract["cost_per_ton_afn"] or 0)
+            if c_usd > 0:
                 add("هزینه فی تن (دالری)", "per_ton_usd", "USD", "customer",
-                    usd=(w / TON) * float(contract["cost_per_ton_usd"]))
-            if float(contract["cost_per_ton_afn"] or 0) > 0:
+                    usd=(w / TON) * c_usd, coef=c_usd)
+            if c_afn > 0:
                 add("هزینه فی تن (افغانی)", "per_ton_afn", "AFN", "customer",
-                    afn=(w / TON) * float(contract["cost_per_ton_afn"]))
+                    afn=(w / TON) * c_afn, coef=c_afn)
     return rows
 
 
@@ -117,9 +121,10 @@ def apply_costs(item_id):
     for r in compute_rows(item):
         if (r["cost_type_id"], r["side"]) in kept:
             continue
-        ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual)
-              VALUES(?,?,?,?,?,?,0)""",
-           (item_id, r["cost_type_id"], r["side"], r["amount_afn"], r["amount_usd"], r["qty_kg"]))
+        ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,coef,manual)
+              VALUES(?,?,?,?,?,?,?,0)""",
+           (item_id, r["cost_type_id"], r["side"], r["amount_afn"], r["amount_usd"], r["qty_kg"],
+            r.get("coef", 0)))
     # انواع «دستی» (مثل محصولی) فرمول ندارند؛ ردیف صفر با manual=1 ساخته می‌شود تا
     # در صفحه تانکر قابل ورود باشد و با بازمحاسبه بعدی پاک نشود.
     for t in q("SELECT id, side FROM cost_types WHERE active=1 AND rule='manual'"):
@@ -142,6 +147,22 @@ def item_contract(item):
     return con, usd_rate_for(item)
 
 
+PT_RULES = ("per_ton_usd", "per_ton_afn")
+
+
+def per_ton_amount(row, weight):
+    """مبلغ ردیف فی تن = ضریب × وزن ÷ 1000 (ضریب همان عددی است که کاربر وارد می‌کند)."""
+    try:
+        coef = float(row["coef"] or 0)
+    except (KeyError, IndexError):
+        coef = 0.0
+    if not coef:
+        # ردیف‌های قدیمی که فقط مبلغ دارند: ضریب از مبلغ حساب می‌شود
+        amt = float(row["amount_usd"] or 0) + float(row["amount_afn"] or 0)
+        coef = (amt / (weight / TON)) if weight else 0
+    return round(coef * weight / TON, 2), round(coef, 6)
+
+
 def item_totals(item_id):
     rows = q("""SELECT ic.*, ct.rule, ct.name FROM item_costs ic JOIN cost_types ct ON ct.id=ic.cost_type_id
                 WHERE ic.item_id=?""", (item_id,))
@@ -149,11 +170,27 @@ def item_totals(item_id):
     _con, _rate = item_contract(_item) if _item else (None, 0)
     _per_ton = bool(_con and _con["calc_type"] == "per_ton")
     t = dict(afn_customer=0, usd_customer=0, afn_producer=0, usd_producer=0, phys_kg=0,
-             afn_customer_raw=0, usd_equiv=0, rate=0, afn_per_ton=0)
+             afn_customer_raw=0, usd_equiv=0, rate=0, afn_per_ton=0,
+             pt_usd=0, pt_afn=0, pt_coef_usd=0, pt_coef_afn=0, pt_afn_usd=0, pt_afn_conv=0)
+    _w = base_weight(_item) if _item else 0.0
     for r in rows:
-        # «هزینه فی تن (افغانی)» بدهی افغانی مشتری است و تبدیل نمی‌شود
-        if r["side"] == "customer" and r["rule"] == "per_ton_afn":
-            t["afn_per_ton"] = t.get("afn_per_ton", 0) + r["amount_afn"]
+        # ردیف‌های «فی تن»: عددِ ردیف ضریب است؛ مبلغ = ضریب × وزن ÷ 1000
+        if r["rule"] in PT_RULES:
+            amt, coef = per_ton_amount(r, _w)
+            if r["rule"] == "per_ton_usd":
+                t["pt_usd"] += amt
+                t["pt_coef_usd"] = max(t["pt_coef_usd"], coef)
+                t["usd_customer"] += amt
+            else:
+                t["pt_afn"] += amt
+                t["pt_coef_afn"] = max(t["pt_coef_afn"], coef)
+                if _con and _con["calc_type"] == "per_ton" and _con["pt_afn_to_usd"] and _rate:
+                    # فی تن افغانی به نرخ ارز همان روز به دالر تبدیل می‌شود
+                    t["pt_afn_conv"] = 1
+                    t["pt_afn_usd"] += round(amt / _rate, 2)
+                    t["usd_customer"] += round(amt / _rate, 2)
+                else:
+                    t["afn_per_ton"] += amt
             continue
         if r["side"] == "customer":
             t["afn_customer"] += r["amount_afn"]
