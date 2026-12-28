@@ -86,13 +86,37 @@ CSS = FONT_CSS + """
 *{box-sizing:border-box}
 body{margin:0;font-family:Vazirmatn,Tahoma,"Segoe UI",sans-serif;background:#f1f5f9;color:var(--ink);direction:rtl;font-size:13.6px;line-height:1.85;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;font-feature-settings:"ss01" 0,"ss02" 0;font-variant-numeric:normal}
 a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
-header{background:linear-gradient(90deg,#0d6b7a,#0f766e);color:#fff;padding:10px 18px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;position:sticky;top:0;z-index:40;box-shadow:0 2px 10px #0f172a22}
-header .brand{font-weight:700;font-size:16.5px;letter-spacing:-.2px;white-space:nowrap}
-header nav{display:flex;gap:2px;flex-wrap:wrap;font-size:13.4px}
-header nav a{padding:5px 9px;border-radius:8px;transition:background .15s}
-header nav a:hover{background:#ffffff22;text-decoration:none}
-header nav a{color:#e6fffb}
-header .who{margin-inline-start:auto;font-size:13px;opacity:.95}
+/* ---------- نوار بالا ---------- */
+header{background:linear-gradient(120deg,#0b5563 0%,#0d6b7a 45%,#0f766e 100%);color:#fff;
+  padding:0 18px;display:flex;gap:14px;align-items:center;flex-wrap:wrap;position:sticky;top:0;z-index:40;
+  box-shadow:0 6px 22px -10px #0b556380,inset 0 -1px 0 #ffffff1f;min-height:56px}
+header .brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:16px;letter-spacing:-.2px;
+  white-space:nowrap;padding:8px 0}
+header .brand .lg{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;font-size:12px;
+  font-weight:700;background:#ffffff1f;border:1px solid #ffffff33;box-shadow:inset 0 0 0 1px #ffffff14}
+header nav{display:flex;gap:3px;flex-wrap:wrap;font-size:13px;padding:7px 4px;align-items:center}
+header nav a{color:#dff7f4;padding:7px 11px;border-radius:9px;line-height:1.1;white-space:nowrap;
+  border:1px solid transparent;transition:background .16s,border-color .16s,color .16s,transform .16s}
+header nav a:hover{background:#ffffff1f;border-color:#ffffff2e;color:#fff;text-decoration:none;transform:translateY(-1px)}
+header nav a.on{background:#ffffff;color:#0b5563;font-weight:700;border-color:#ffffff;
+  box-shadow:0 4px 14px -6px #00000066}
+header .who{margin-inline-start:auto;display:flex;align-items:center;gap:9px;font-size:12.5px;
+  background:#ffffff14;border:1px solid #ffffff26;border-radius:12px;padding:6px 11px;white-space:nowrap}
+header .who .av{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:11.5px;
+  font-weight:700;background:#ffffff26;border:1px solid #ffffff3d}
+header .who .nm{display:flex;flex-direction:column;line-height:1.35}
+header .who .nm b{font-weight:600;font-size:12.5px}
+header .who .nm span{opacity:.75;font-size:11px}
+header .who a{color:#fff;background:#ffffff1f;border:1px solid #ffffff33;border-radius:8px;
+  padding:3px 9px;font-size:11.5px}
+header .who a:hover{background:#ffffff33;text-decoration:none}
+@media (max-width:760px){
+  header{padding:0 10px;gap:8px}
+  header nav{font-size:12.2px;width:100%;padding:0 0 8px;order:3}
+  header nav a{padding:6px 9px}
+  header .who{margin-inline-start:auto;padding:5px 8px}
+  header .who .nm{display:none}
+}
 main{padding:20px 18px 40px;max-width:1440px;margin:0 auto}
 h1{font-size:21px;font-weight:700;margin:0 0 16px;letter-spacing:-.3px;padding-inline-start:11px;border-inline-start:4px solid var(--acc);line-height:1.5}
 h2{font-size:15.5px;font-weight:700;margin:18px 0 10px;color:#0f172a}
@@ -721,13 +745,20 @@ def static_file(rel):
 def layout(user, title, body, active=None, msg=None, err=None, p=False, crumbs=None):
     if user:
         links = "".join(
-            '<a href="%s" style="%s">%s</a>' % (u, "font-weight:700;text-decoration:underline" if u == active else "", esc(t))
+            '<a href="%s" class="%s">%s</a>' % (u, "on" if u == active else "", esc(t))
             for u, t, perm in NAV if perm is None or can(user, perm) or user["role"] == "observer")
-        bar = ('<header><div class="brand">حسابداری بارچالانی</div><nav>%s</nav>'
-               '<div class="who">%s — %s | <a href="/logout" style="color:#fff">خروج</a></div></header>'
-               % (links, esc(user["full_name"]), esc(ROLE_LABEL.get(user["role"], user["role"]))))
+        _nm = esc(user["full_name"] or user["username"])
+        _ini = esc((user["full_name"] or user["username"] or "؟").strip()[:1])
+        bar = ('<header><div class="brand"><span class="lg">%s</span>حسابداری بارچالانی</div>'
+               '<nav>%s</nav>'
+               '<div class="who"><span class="av">%s</span>'
+               '<span class="nm"><b>%s</b><span>%s</span></span>'
+               '<a href="/logout">خروج</a></div></header>'
+               % (esc((settings_dict().get("company_name") or "بارچالانی")[:1]),
+                  links, _ini, _nm, esc(ROLE_LABEL.get(user["role"], user["role"]))))
     else:
-        bar = '<header><div class="brand">حسابداری بارچالانی</div></header>'
+        bar = ('<header><div class="brand"><span class="lg">%s</span>حسابداری بارچالانی</div>'
+               '</header>' % esc((settings_dict().get("company_name") or "بارچالانی")[:1]))
     if crumbs:
         parts = []
         for i, (label, url) in enumerate(crumbs):
@@ -808,11 +839,11 @@ def datef(name, label, value=None, req=True):
     return txt(name, label, J.fmt(value or J.today_j()), req, "text", "قالب: 1405/03/11")
 
 
-def sel(name, label, options, value=None, req=False, hint=""):
+def sel(name, label, options, value=None, req=False, hint="", extra=""):
     opts = "".join('<option value="%s"%s>%s</option>'
                    % (esc(v), " selected" if str(v) == str(value) else "", esc(t)) for v, t in options)
-    return ('<div class="f"><label>%s%s</label><select name="%s" %s>%s</select>%s</div>'
-            % (esc(label), " *" if req else "", name, "required" if req else "", opts,
+    return ('<div class="f"><label>%s%s</label><select name="%s" %s %s>%s</select>%s</div>'
+            % (esc(label), " *" if req else "", name, "required" if req else "", extra, opts,
                '<div class="mut">%s</div>' % esc(hint) if hint else ""))
 
 
@@ -1549,12 +1580,20 @@ def h_invoices(c):
                          usd=money(r["total_usd_customer"]), phys=money(r["total_phys_kg"]),
                          tr=("<span class='pill y'>ترانشیپ</span>" if r["tranship"] else "")
                             + (" <span class='pill r'>بسته</span>" if r["closed"] else ""),
-                         act=('<form method="post" action="/invoices/%s" style="display:inline">'
-                              '<input type="hidden" name="id" value="%d">'
-                              '<button class="btn sm gray">%s</button></form>'
-                              % ("open" if r["closed"] else "close", r["id"],
-                                 "بازکردن" if r["closed"] else "بستن")
-                              if can(u, "invoice") else "")))
+                         act=((('<form method="post" action="/invoices/%s" style="display:inline">'
+                                '<input type="hidden" name="id" value="%d">'
+                                '<button class="btn sm gray">%s</button></form>'
+                                % ("open" if r["closed"] else "close", r["id"],
+                                   "بازکردن" if r["closed"] else "بستن"))
+                               if can(u, "invoice") else "")
+                              + ("" if r["closed"] or not can(u, "delete") else
+                                 ('<form method="post" action="/invoices/delete" style="display:inline" '
+                                  'onsubmit="return confirm(\'فاکتور %s حذف شود؟ اگر زیرمجموعه داشته باشد '
+                                  'همراه آن حذف می‌شود (تانکرها به سطل بازیافت می‌روند).\')">'
+                                  '<input type="hidden" name="id" value="%d">'
+                                  '<input type="hidden" name="cascade" value="1">'
+                                  '<button class="btn sm red">حذف</button></form>'
+                                  % (esc(r["number"]).replace("'", "\\'"), r["id"]))))))
     tabs = ('<div class="tabs"><a class="%s" href="/invoices">باز</a>'
             '<a class="%s" href="/invoices?closed=1">بسته</a>'
             '<a class="%s" href="/invoices?all=1">همه</a></div>'
@@ -1781,6 +1820,26 @@ def h_invoice_view(c, iid):
                                                     txt("driver_name", "اسم دریور"), txt("driver_phone", "شماره تماس"),
                                                     num("weight", "وزن (کیلو)")], "افزودن ترانشیپ")
                     if can(u, "invoice") else "") + "</div>")
+    del_btn = ""
+    _ch = invoice_children(inv["id"])
+    _n = _ch["items"] + _ch["expenses"] + _ch["tranships"]
+    if can(u, "invoice") and can(u, "delete"):
+        if inv["closed"]:
+            del_btn = ('<span class="mut" title="فاکتور بسته قابل حذف نیست">حذف فاکتور (بسته است)</span>')
+        else:
+            _msg = ("فاکتور %s حذف شود؟" % inv["number"])
+            if _n:
+                _msg += (" این فاکتور %d تانکر، %d مصرف متفرقه و %d ترانشیپ دارد؛"
+                         " زیرمجموعه‌های آن هم حذف می‌شوند (تانکرها به سطل بازیافت می‌روند)."
+                         % (_ch["items"], _ch["expenses"], _ch["tranships"]))
+            else:
+                _msg += " این کار برگشت‌پذیر نیست."
+            del_btn = ('<form method="post" action="/invoices/delete" style="display:inline" '
+                       'onsubmit="return confirm(\'%s\')">'
+                       '<input type="hidden" name="id" value="%d">'
+                       '<input type="hidden" name="cascade" value="1">'
+                       '<button class="btn red">حذف فاکتور</button></form>'
+                       % (esc(_msg).replace("'", "\\'"), inv["id"]))
     acts = ""
     if can(u, "invoice"):
         acts = ('<div class="actions"><a class="btn" href="/invoices/%d/print" target="_blank">چاپ / PDF فاکتور</a>'
@@ -1789,13 +1848,15 @@ def h_invoice_view(c, iid):
                 '<a class="btn gray" href="/journal/new?invoice_id=%d">ثبت دریافتی برای این فاکتور</a>'
                 '<form method="post" action="/invoices/%s" style="display:inline" %s>'
                 '<input type="hidden" name="id" value="%d">'
-                '<button class="btn gray">%s</button></form></div>'
+                '<button class="btn gray">%s</button></form>'
+                '%s</div>'
                 % (inv["id"], inv["id"], inv["id"], inv["id"],
                    "open" if inv["closed"] else "close",
                    'onsubmit="return confirm(\'فاکتور باز شود؟\')"' if inv["closed"]
                    else 'onsubmit="return confirm(\'فاکتور بسته شود؟ در فهرست «بسته» می‌رود و در آبشاری‌ها '
                         'دیده نمی‌شود.\')"',
-                   inv["id"], "بازکردن فاکتور" if inv["closed"] else "بستن فاکتور"))
+                   inv["id"], "بازکردن فاکتور" if inv["closed"] else "بستن فاکتور",
+                   del_btn))
     body = ('<h1>فاکتور %s</h1>%s%s%s%s<div class="card"><h2>تانکرها</h2>%s</div>%s%s'
             % (esc(inv["number"]), info, note_box, head, acts, tbl, exp, trans))
     crumbs = [("فاکتورها", "/invoices"), (inv["number"], None)]
@@ -1814,6 +1875,50 @@ def cost_name(cid):
         return "—"
     r = q("SELECT name FROM cost_types WHERE id=?", (cid,), one=True)
     return r["name"] if r else "—"
+
+
+def invoice_children(iid):
+    """زیرمجموعه‌های فاکتور: تانکرها، مصارف، ترانشیپ، ردیف‌های روزنامه."""
+    return dict(
+        items=q("SELECT COUNT(*) c FROM items WHERE invoice_id=?", (iid,), one=True)["c"],
+        expenses=q("SELECT COUNT(*) c FROM invoice_expenses WHERE invoice_id=?", (iid,), one=True)["c"],
+        tranships=q("SELECT COUNT(*) c FROM tranships WHERE invoice_id=?", (iid,), one=True)["c"],
+        journal=q("SELECT COUNT(*) c FROM journal WHERE invoice_id=?", (iid,), one=True)["c"],
+    )
+
+
+def h_invoice_delete(c):
+    """حذف فاکتور + زیرمجموعه‌ها. فاکتور بسته حذف نمی‌شود."""
+    r = need(c.user, "invoice")
+    if r:
+        return r
+    if not can(c.user, "delete"):
+        return need(c.user, "delete")
+    iid = c.gi("id")
+    inv = q("SELECT * FROM invoices WHERE id=?", (iid,), one=True)
+    if not inv:
+        return msg_ok(c, "/invoices", "فاکتور پیدا نشد.")
+    if inv["closed"]:
+        return msg_ok(c, "/invoices/%d" % iid,
+                      "فاکتور «%s» بسته است و حذف نمی‌شود؛ اول آن را باز کنید." % inv["number"])
+    ch = invoice_children(iid)
+    if (ch["items"] or ch["expenses"] or ch["tranships"]) and c.g("cascade") != "1":
+        return msg_ok(c, "/invoices/%d" % iid,
+                      "این فاکتور زیرمجموعه دارد (%d تانکر، %d مصرف، %d ترانشیپ)؛ برای حذف باید "
+                      "«زیرمجموعه‌ها هم حذف شوند» را تأیید کنید." %
+                      (ch["items"], ch["expenses"], ch["tranships"]))
+    # تانکرها به سطل بازیافت می‌روند (قابل بازگرداندن) و مصارف/ترانشیپ پاک می‌شوند
+    for it in q("SELECT id FROM items WHERE invoice_id=?", (iid,)):
+        ex("UPDATE items SET invoice_id=NULL, deleted_at=?, deleted_by=? WHERE id=?",
+           (J.fmt(J.today_j()), c.user["username"], it["id"]))
+    ex("DELETE FROM invoice_expenses WHERE invoice_id=?", (iid,))
+    ex("DELETE FROM tranship_costs WHERE tranship_id IN (SELECT id FROM tranships WHERE invoice_id=?)", (iid,))
+    ex("DELETE FROM tranships WHERE invoice_id=?", (iid,))
+    ex("UPDATE journal SET invoice_id=NULL WHERE invoice_id=?", (iid,))   # سند حسابداری پاک نمی‌شود
+    ex("DELETE FROM invoices WHERE id=?", (iid,))
+    return msg_ok(c, "/invoices",
+                  "فاکتور «%s» حذف شد%s." %
+                  (inv["number"], (" و %d تانکر آن به سطل بازیافت رفت" % ch["items"]) if ch["items"] else ""))
 
 
 def h_invoice_expense_save(c):
@@ -3017,24 +3122,119 @@ def h_journal(c):
     return ("html", layout(u, "روزنامه", body, "/journal", c.query.get("msg")))
 
 
+def journal_related(deb, cred):
+    """قراردادها و فاکتورهای مربوط به دو حساب انتخاب‌شده (بدهکار/بستانکار)."""
+    ids = [x for x in (deb, cred) if x]
+    if not ids:
+        return [], []
+    ph = ",".join("?" * len(ids))
+    # قراردادهایی که طرف قرارداد یکی از این دو حساب است
+    cons = {r["id"]: r["name"] for r in q(
+        "SELECT id,name FROM contracts WHERE closed=0 AND party_account_id IN (%s) ORDER BY name" % ph,
+        tuple(ids))}
+    # فاکتورهایی که محصول‌کننده‌شان یکی از این دو حساب است یا قراردادشان مربوط است
+    inv_sql = ("SELECT v.id, v.number, v.contract_id, c.name cname FROM invoices v "
+               "LEFT JOIN contracts c ON c.id=v.contract_id WHERE v.closed=0 AND (v.producer_account_id IN (%s)"
+               " OR c.party_account_id IN (%s)) ORDER BY v.id DESC LIMIT 300" % (ph, ph))
+    invs = q(inv_sql, tuple(ids) + tuple(ids))
+    for r in invs:                      # قرارداد فاکتورهای مربوط هم به فهرست قرارداد اضافه شود
+        if r["contract_id"] and r["cname"]:
+            cons.setdefault(r["contract_id"], r["cname"])
+    return sorted(cons.items(), key=lambda x: x[1]), [
+        (r["id"], r["number"], r["contract_id"]) for r in invs]
+
+
 def h_journal_new(c):
     r = need(c.user, "journal")
     if r:
         return r
-    inv_opts = [("", "—")] + [(x["id"], x["number"]) for x in q("SELECT id,number FROM invoices ORDER BY id DESC LIMIT 200")]
-    con_opts = [("", "—")] + [(x["id"], x["name"]) for x in q("SELECT id,name FROM contracts WHERE closed=0 ORDER BY name")]
+    deb, cred = c.gi("debit") or c.gi("debit_account_id"), c.gi("credit") or c.gi("credit_account_id")
+    con_pairs, inv_pairs = journal_related(deb, cred)
+    ready = bool(deb and cred)
+    con_opts = [("", "—")] + [(i, n) for i, n in con_pairs]
+    inv_opts = [("", "—")] + [(i, n) for i, n, _cid in inv_pairs]
+    lock = "" if ready else " disabled"
     body = ('<h1>ثبت ردیف روزنامه</h1><div class="card">%s</div>'
             % frm("/journal/save", [
                 datef("date", "تاریخ"),
                 txt("note", "شرح"),
-                sel("debit_account_id", "حساب بدهکار", account_options(), c.query.get("debit"), True),
-                sel("credit_account_id", "حساب بستانکار", account_options(), c.query.get("credit"), True),
+                sel("debit_account_id", "حساب بدهکار", account_options(), deb, True,
+                    extra='id="j-debit" data-plain="1"'),
+                sel("credit_account_id", "حساب بستانکار", account_options(), cred, True,
+                    extra='id="j-credit" data-plain="1"'),
                 txt("amount_afn", "مبلغ افغانی", "", False, "text", "", 'inputmode="decimal"'),
                 txt("amount_usd", "مبلغ دالری", "", False, "text", "", 'inputmode="decimal"'),
-                sel("contract_id", "قرارداد", con_opts, c.query.get("contract_id")),
-                sel("invoice_id", "فاکتور", inv_opts, c.query.get("invoice_id")),
+                sel("contract_id", "قرارداد", con_opts, c.query.get("contract_id"), False,
+                    hint="فقط قراردادهای طرفین همین سند",
+                    extra='id="j-contract" data-plain="1"' + lock),
+                sel("invoice_id", "فاکتور", inv_opts, c.query.get("invoice_id"), False,
+                    hint="با انتخاب فاکتور، قراردادش خودکار پر می‌شود",
+                    extra='id="j-invoice" data-plain="1"' + lock),
             ]))
-    return ("html", layout(c.user, "روزنامه جدید", body, "/journal"))
+    js = """
+<script>
+(function () {
+  var deb = document.getElementById('j-debit'), cred = document.getElementById('j-credit');
+  var con = document.getElementById('j-contract'), inv = document.getElementById('j-invoice');
+  if (!deb || !cred || !con || !inv) return;
+
+  function fill(sel, items, keep) {
+    var cur = keep ? sel.value : '';
+    sel.innerHTML = '<option value="">—</option>';
+    items.forEach(function (it) {
+      var o = document.createElement('option');
+      o.value = it[0]; o.textContent = it[1];
+      if (it[2] !== undefined) o.setAttribute('data-contract', it[2] || '');
+      sel.appendChild(o);
+    });
+    sel.value = items.some(function (i) { return String(i[0]) === String(cur); }) ? cur : '';
+  }
+
+  function lock(on) {
+    con.disabled = on; inv.disabled = on;
+  }
+
+  function refresh() {
+    var a = deb.value, b = cred.value;
+    if (!a || !b || a === b) {
+      lock(true);
+      fill(con, []); fill(inv, []);
+      con.disabled = inv.disabled = true;
+      return;
+    }
+    fetch('/api/journal/opts?debit=' + encodeURIComponent(a) + '&credit=' + encodeURIComponent(b))
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        fill(con, d.contracts || []);
+        fill(inv, d.invoices || []);
+        lock(false);
+      })
+      .catch(function () { lock(false); });
+  }
+
+  function pickContract() {
+    var o = inv.options[inv.selectedIndex];
+    if (!o || !o.value) return;
+    var cid = o.getAttribute('data-contract');
+    if (cid) con.value = cid;
+  }
+
+  deb.addEventListener('change', refresh);
+  cred.addEventListener('change', refresh);
+  inv.addEventListener('change', pickContract);
+  if (!con.disabled) refresh();
+})();
+</script>"""
+    return ("html", layout(c.user, "روزنامه جدید", body + js, "/journal"))
+
+
+def h_api_journal_opts(c):
+    if not c.user:
+        return ("json", {"contracts": [], "invoices": []})
+    deb, cred = c.gi("debit"), c.gi("credit")
+    con_pairs, inv_pairs = journal_related(deb, cred)
+    return ("json", {"contracts": [[i, n] for i, n in con_pairs],
+                     "invoices": [[i, n, cid] for i, n, cid in inv_pairs]})
 
 
 def h_journal_save(c):
@@ -3044,13 +3244,20 @@ def h_journal_save(c):
     d = J.fmt(c.gj("date"))
     if period_locked(d):
         return lock_error(c, d, "/journal")
+    if not c.gi("debit_account_id") or not c.gi("credit_account_id"):
+        return msg_ok(c, "/journal/new", "حساب بدهکار و بستانکار را انتخاب کنید؛ ثبت نشد.")
     if c.gi("debit_account_id") == c.gi("credit_account_id"):
         return ("html", layout(c.user, "خطا", '<div class="err">حساب بدهکار و بستانکار نباید یکی باشد.</div>'))
+    inv_id = c.gi("invoice_id") or None
+    con_id = c.gi("contract_id") or None
+    if inv_id:      # قرارداد همیشه از فاکتور گرفته می‌شود (فاکتور زیرمجموعه قرارداد است)
+        inv_row = q("SELECT contract_id FROM invoices WHERE id=?", (inv_id,), one=True)
+        if inv_row and inv_row["contract_id"]:
+            con_id = inv_row["contract_id"]
     ex("""INSERT INTO journal(date,note,debit_account_id,credit_account_id,amount_afn,amount_usd,
           contract_id,invoice_id,created_by) VALUES(?,?,?,?,?,?,?,?,?)""",
        (J.fmt(c.gj("date")), c.g("note"), c.gi("debit_account_id"), c.gi("credit_account_id"),
-        c.gf("amount_afn"), c.gf("amount_usd"), c.gi("contract_id") or None, c.gi("invoice_id") or None,
-        c.user["id"]))
+        c.gf("amount_afn"), c.gf("amount_usd"), con_id, inv_id, c.user["id"]))
     return msg_ok(c, "/journal", "ردیف روزنامه ثبت شد.")
 
 
@@ -5166,6 +5373,8 @@ ROUTES = [
     ("GET", r"^/items/edit/(\d+)$", h_item_edit), ("POST", r"^/items/save$", h_item_save),
     ("GET", r"^/items/(\d+)/recalc$", h_item_recalc), ("GET", r"^/items/(\d+)$", h_item_view),
     ("GET", r"^/journal$", h_journal), ("GET", r"^/journal/new$", h_journal_new),
+    ("GET", r"^/api/journal/opts$", h_api_journal_opts),
+    ("POST", r"^/invoices/delete$", h_invoice_delete),
     ("POST", r"^/journal/save$", h_journal_save),
     ("GET", r"^/oil$", h_oil), ("POST", r"^/oil/save$", h_oil_save),
     ("GET", r"^/rates$", h_rates), ("POST", r"^/rates/save$", h_rates_save),
@@ -5290,6 +5499,16 @@ class App(BaseHTTPRequestHandler):
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "public, max-age=604800")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if kind == "json":
+            import json as _json
+            data = _json.dumps(res[1], ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
             return

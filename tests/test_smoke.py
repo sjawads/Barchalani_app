@@ -296,6 +296,44 @@ def main():
           not (q("SELECT deleted_at FROM items WHERE id=?", (iid,), one=True)["deleted_at"] or "").strip()
           and abs(q("SELECT total_afn_customer a FROM invoices WHERE id=?", (inv,), one=True)["a"] - inv_before) < 0.01, m5)
 
+    print("۱۴) روزنامه هوشمند + حذف فاکتور")
+    party = q("SELECT party_account_id p FROM contracts WHERE id=?", (cid,), one=True)["p"]
+    prod_acc = q("SELECT producer_account_id p FROM invoices WHERE id=?", (inv,), one=True)["p"]
+    cons, invs = server.journal_related(party, prod_acc)
+    check("قرارداد مربوط به دو طرف سند پیدا می‌شود", any(i == cid for i, _n in cons), cons)
+    check("فاکتور مربوط به دو طرف سند پیدا می‌شود", any(i == inv for i, _n, _c in invs), invs)
+    a1 = ex("INSERT INTO accounts(name,type) VALUES('بی‌ربط یک','other')")
+    a2 = ex("INSERT INTO accounts(name,type) VALUES('بی‌ربط دو','other')")
+    cons0, invs0 = server.journal_related(a1, a2)
+    check("دو حساب بی‌ربط → فهرست قرارداد/فاکتور خالی",
+          cons0 == [] and invs0 == [], dict(cons=cons0, invs=invs0))
+    ex("DELETE FROM accounts WHERE id IN (?,?)", (a1, a2))
+
+    def call_del(**form):
+        res = server.h_invoice_delete(_Ctx(form))
+        url = res[1] if isinstance(res, tuple) else ""
+        return urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("msg", [""])[0]
+
+    before_items = q("SELECT COUNT(*) c FROM items WHERE invoice_id=?", (inv,), one=True)["c"]
+    m1 = call_del(id=str(inv))
+    check("حذف فاکتورِ دارای زیرمجموعه بدون تأیید انجام نمی‌شود",
+          "زیرمجموعه دارد" in m1
+          and q("SELECT id FROM invoices WHERE id=?", (inv,), one=True) is not None, m1)
+    ex("UPDATE invoices SET closed=1 WHERE id=?", (inv,))
+    m2 = call_del(id=str(inv), cascade="1")
+    check("فاکتور بسته حذف نمی‌شود",
+          "بسته است" in m2 and q("SELECT id FROM invoices WHERE id=?", (inv,), one=True) is not None, m2)
+    ex("UPDATE invoices SET closed=0 WHERE id=?", (inv,))
+    m3 = call_del(id=str(inv), cascade="1")
+    check("با تأیید کاربر، فاکتور و زیرمجموعه‌ها حذف می‌شوند",
+          q("SELECT id FROM invoices WHERE id=?", (inv,), one=True) is None
+          and q("SELECT COUNT(*) c FROM invoice_expenses WHERE invoice_id=?", (inv,), one=True)["c"] == 0, m3)
+    check("تانکرهای فاکتور حذف نمی‌شوند، به سطل بازیافت می‌روند",
+          q("SELECT COUNT(*) c FROM items WHERE id=? AND COALESCE(deleted_at,'')<>''", (iid,),
+            one=True)["c"] == 1 and before_items >= 1)
+    check("دانش حسابداری (روزنامه) با حذف فاکتور پاک نمی‌شود",
+          q("SELECT COUNT(*) c FROM journal WHERE invoice_id=?", (inv,), one=True)["c"] == 0)
+
     print()
     if fails:
         print("ناموفق: %d تست" % len(fails))
