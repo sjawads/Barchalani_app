@@ -95,8 +95,33 @@ header{background:linear-gradient(120deg,#0b5563 0%,#0d6b7a 45%,#0f766e 100%);co
   box-shadow:0 6px 22px -10px #0b556380,inset 0 -1px 0 #ffffff1f;min-height:56px}
 header .brand{display:flex;align-items:center;gap:9px;font-weight:700;font-size:16px;letter-spacing:-.2px;
   white-space:nowrap;padding:8px 0}
-header .brand .lg{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;font-size:12px;
-  font-weight:700;background:#ffffff1f;border:1px solid #ffffff33;box-shadow:inset 0 0 0 1px #ffffff14}
+header .brand .lg{display:inline-flex;align-items:center;justify-content:center;color:#eafffb;
+  filter:drop-shadow(0 1px 2px #00000033)}
+header .brand .bname{font-weight:700}
+/* عکس کاربر (اگر ثبت شده باشد) */
+header .who .avt{width:28px;height:28px;border-radius:50%;object-fit:cover;
+  border:1.5px solid #ffffff66;background:#ffffff1f}
+/* نشان آنلاین‌ها */
+header .onl{position:relative}
+header .onl summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;
+  background:#ffffff14;border:1px solid #ffffff2e;border-radius:11px;padding:5px 9px;font-size:12px;
+  color:#eafffb;user-select:none}
+header .onl summary::-webkit-details-marker{display:none}
+header .onl .dot{width:7px;height:7px;border-radius:50%;background:#34d399;
+  box-shadow:0 0 0 3px #34d39933;animation:onlp 2s infinite}
+header .onl .dot.off{background:#94a3b8;box-shadow:none;animation:none}
+@keyframes onlp{0%,100%{opacity:1}50%{opacity:.45}}
+header .onl-pop{position:absolute;top:calc(100% + 8px);inset-inline-end:0;min-width:240px;max-width:340px;z-index:60;
+  background:#fff;color:#0f172a;border:1px solid #cbd5e1;border-radius:12px;padding:8px;
+  box-shadow:0 18px 40px #0f172a2e}
+header .onl-pop .onl-h{font-size:11.5px;font-weight:700;color:#0d6b7a;padding:4px 6px 6px}
+header .onl-pop ul{list-style:none;margin:0;padding:0;max-height:240px;overflow:auto}
+header .onl-pop li{display:block;padding:6px 8px;border-radius:8px;font-size:12.5px;line-height:1.5}
+header .onl-pop li .nmx{display:block;font-weight:700;white-space:nowrap}
+header .onl-pop li:hover{background:#f1f5f9}
+header .onl-pop li .mut{display:block;font-size:11px;white-space:nowrap}
+header .onl-pop .onl-all{display:block;text-align:center;margin-top:6px;padding:6px;border-radius:8px;
+  background:#e6f4f3;color:#0d6b7a;font-size:12px;font-weight:600}
 header nav{display:flex;gap:3px;flex-wrap:wrap;font-size:13px;padding:7px 4px;align-items:center}
 header nav a{color:#dff7f4;padding:7px 11px;border-radius:9px;line-height:1.1;white-space:nowrap;
   border:1px solid transparent;transition:background .16s,border-color .16s,color .16s,transform .16s}
@@ -107,12 +132,13 @@ header .who{margin-inline-start:auto;display:flex;align-items:center;gap:9px;fon
   background:#ffffff14;border:1px solid #ffffff26;border-radius:12px;padding:6px 11px;white-space:nowrap}
 header .who .av{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:11.5px;
   font-weight:700;background:#ffffff26;border:1px solid #ffffff3d}
-header .who .nm{display:flex;flex-direction:column;line-height:1.35}
+header .who .nm{display:flex;flex-direction:column;line-height:1.35;color:#fff;text-decoration:none}
 header .who .nm b{font-weight:600;font-size:12.5px}
 header .who .nm span{opacity:.75;font-size:11px}
-header .who a{color:#fff;background:#ffffff1f;border:1px solid #ffffff33;border-radius:8px;
+header .who .nm:hover b{text-decoration:underline}
+header .who a.out{color:#fff;background:#ffffff1f;border:1px solid #ffffff33;border-radius:8px;
   padding:3px 9px;font-size:11.5px}
-header .who a:hover{background:#ffffff33;text-decoration:none}
+header .who a.out:hover{background:#ffffff33;text-decoration:none}
 @media (max-width:760px){
   header{padding:0 10px;gap:8px}
   header nav{font-size:12.2px;width:100%;padding:0 0 8px;order:3}
@@ -931,23 +957,210 @@ def decorate_buttons(html):
     return BTN_RE.sub(rep, html)
 
 
+
+# ---------------- هویت برنامه (ریشه) ----------------
+DEFAULT_APP_NAME = "حسابداری ریشه"
+
+# لوگوی برنامه: یک ریشه/جوانه با شاخه‌های ریشه (SVG، هم‌رنگ با نوار بالا)
+ROOT_SVG_PATHS = (
+    '<path d="M16 3.5v9"/>'                                  # ساقه
+    '<path d="M16 7.5c-3.2 0-5.6-2-6.2-5.2 3.3.4 5.6 2.4 6.2 5.2z"/>'   # برگ چپ
+    '<path d="M16 7.5c3.2 0 5.6-2 6.2-5.2-3.3.4-5.6 2.4-6.2 5.2z"/>'    # برگ راست
+    '<path d="M16 12.5c0 4.2-2.4 7-6.4 8.6"/>'               # ریشه چپ
+    '<path d="M16 12.5c0 4.2 2.4 7 6.4 8.6"/>'               # ریشه راست
+    '<path d="M16 16.5c0 4-1.1 7.2-3.6 9.8"/>'               # ریشه میانی چپ
+    '<path d="M16 16.5c0 4 1.1 7.2 3.6 9.8"/>'               # ریشه میانی راست
+    '<path d="M16 12.5V22"/>'                                # ریشه اصلی
+)
+
+
+def app_name():
+    return (settings_dict().get("app_name") or DEFAULT_APP_NAME).strip() or DEFAULT_APP_NAME
+
+
+def root_logo(size=22, cls="lg"):
+    """لوگوی برنامه (ریشه) به‌صورت SVG درون‌خطی."""
+    return ('<span class="%s" aria-hidden="true"><svg viewBox="0 0 32 32" width="%d" height="%d" '
+            'fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" '
+            'stroke-linejoin="round">%s</svg></span>' % (cls, size, size, ROOT_SVG_PATHS))
+
+
+ROOT_WATERMARK_PATHS = (
+    # ساقه اصلی
+    '<path d="M120 2v52"/>'
+    # ریشه‌های اصلی چپ و راست
+    '<path d="M120 54c-8 8-20 12-33 18-16 7-27 17-34 30"/>'
+    '<path d="M120 54c8 8 20 12 33 18 16 7 27 17 34 30"/>'
+    # ریشه‌های میانی
+    '<path d="M120 66c-3 14-10 24-21 32-9 7-15 16-18 27"/>'
+    '<path d="M120 66c3 14 10 24 21 32 9 7 15 16 18 27"/>'
+    # ریشه عمودی
+    '<path d="M120 54v62c0 12-3 23-9 32"/>'
+    # موهای ریشه
+    '<path d="M87 72c-15 3-27 10-36 20"/>'
+    '<path d="M153 72c15 3 27 10 36 20"/>'
+    '<path d="M60 92c-13 2-24 7-33 15"/>'
+    '<path d="M180 92c13 2 24 7 33 15"/>'
+    '<path d="M99 98c-9 6-16 14-20 23"/>'
+    '<path d="M141 98c9 6 16 14 20 23"/>'
+)
+
+
+def root_watermark_css():
+    """نقش ریشه در پس‌زمینه صفحه (خیلی کم‌رنگ)."""
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 150" fill="none" '
+           'stroke="#0d6b7a" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">'
+           + ROOT_WATERMARK_PATHS + '</svg>')
+    uri = "data:image/svg+xml;utf8," + urllib.parse.quote(svg)
+    return ("body::before{content:'';position:fixed;inset:0;pointer-events:none;z-index:0;"
+            "background-image:url(\"" + uri + "\");background-repeat:no-repeat;"
+            "background-position:center 58%;background-size:min(64vmin,620px) auto;opacity:.07}"
+            "main{position:relative;z-index:1}header{position:relative;z-index:50}")
+
+
+# ---------------- حضور کاربران (آنلاین‌ها) ----------------
+PRESENCE_TOUCH = {}
+ONLINE_WINDOW_MIN = 5
+
+
+def has_avatar(uid):
+    if not uid:
+        return False
+    return q("SELECT 1 x FROM user_avatars WHERE user_id=?", (uid,), one=True) is not None
+
+
+def avatar_url(uid):
+    row = q("SELECT updated_at FROM user_avatars WHERE user_id=?", (uid,), one=True)
+    if not row:
+        return ""
+    return "/avatars/%d?v=%s" % (uid, urllib.parse.quote(str(row["updated_at"] or "")))
+
+
+def touch_presence(user, path):
+    """آخرین حضور کاربر را ثبت می‌کند (حداکثر هر ۲۵ ثانیه یک نوشتن)."""
+    import time as _time
+    uid = user.get("id") if isinstance(user, dict) else None
+    if not uid:
+        return
+    now = _time.time()
+    prev = PRESENCE_TOUCH.get(uid) or (0, "")
+    if now - prev[0] < 25 and prev[1] == path:
+        return
+    PRESENCE_TOUCH[uid] = (now, path)
+    try:
+        ex("UPDATE users SET last_seen=strftime('%Y-%m-%d %H:%M:%S','now'), last_page=? WHERE id=?",
+           (path, uid))
+    except Exception:
+        pass
+
+
+def online_users(window_min=ONLINE_WINDOW_MIN):
+    """کاربرانی که در چند دقیقه اخیر روی سیستم کار کرده‌اند."""
+    return q("""SELECT u.id, u.username, u.full_name, u.role, u.last_page, u.last_seen,
+                       CAST(strftime('%s','now') - strftime('%s', u.last_seen) AS INTEGER) secs
+                FROM users u
+                WHERE COALESCE(u.last_seen,'')<>'' AND u.active=1
+                  AND u.last_seen >= datetime('now', ?)
+                ORDER BY u.last_seen DESC""", ("-%d minutes" % window_min,))
+
+
+PAGE_LABELS = [
+    ("/invoices/", "فرم فاکتور"), ("/invoices", "فاکتورها"), ("/items/import", "ورود گروهی تانکر"),
+    ("/items/search", "جستجوی تانکرها"), ("/items/new", "ثبت تانکر"), ("/items/edit", "ویرایش تانکر"),
+    ("/items/fields", "کاتالوگ مشخصات"), ("/items/", "تانکر"), ("/items", "تانکرها"),
+    ("/journal/new", "ثبت روزنامه"), ("/journal/edit", "ویرایش روزنامه"), ("/journal", "روزنامه"),
+    ("/contracts", "قراردادها"), ("/accounts", "حساب‌ها"), ("/products", "کالاها"), ("/ports", "بنادر"),
+    ("/cost-types", "کاتالوگ هزینه"), ("/settings", "تنظیمات"), ("/users", "کاربران"),
+    ("/reports/account", "گزارش حساب"), ("/reports/contract", "گزارش قرارداد"), ("/reports", "گزارش‌ها"),
+    ("/oil", "رسیدات جنسی"), ("/rates", "نرخ ارز"), ("/profile", "پروفایل"), ("/online", "آنلاین‌ها"),
+    ("/login", "صفحه ورود"),
+]
+
+
+def page_label(path):
+    p = (path or "/").split("?")[0]
+    for key, label in PAGE_LABELS:
+        if p.startswith(key):
+            return label
+    return "داشبورد" if p in ("/", "") else p
+
+
+def ago_text(secs):
+    secs = int(secs or 0)
+    if secs < 60:
+        return "همین حالا"
+    if secs < 3600:
+        return "%d دقیقه پیش" % (secs // 60)
+    return "%d ساعت پیش" % (secs // 3600)
+
+
+def online_pill(user, users_list=None):
+    """نشان «آنلاین» در نوار بالا + فهرست بازشو."""
+    users_list = online_users() if users_list is None else users_list
+    n = len(users_list)
+    items = []
+    for u in users_list:
+        me = " (شما)" if user and u["id"] == user["id"] else ""
+        items.append('<li><b>%s</b>%s<span class="mut">%s — %s</span></li>'
+                     % (esc(u["full_name"] or u["username"]), me,
+                        esc(page_label(u["last_page"])), esc(ago_text(u["secs"]))))
+    return ('<details class="onl" id="onl">'
+            '<summary><span class="dot%s"></span><span id="onl-n">%d</span> آنلاین</summary>'
+            '<div class="onl-pop"><div class="onl-h">هم‌اکنون روی سیستم (%d نفر)</div>'
+            '<ul id="onl-list">%s</ul>'
+            '<a class="onl-all" href="/online">همه فعالیت‌ها</a></div></details>'
+            % ("" if n else " off", n, n, "".join(items) or '<li class="mut">کسی آنلاین نیست.</li>'))
+
+
+ONLINE_JS = """
+(function () {
+  var box = document.getElementById('onl');
+  if (!box) return;
+  function refresh() {
+    fetch('/api/online', { headers: { 'X-Requested-With': 'fetch' } })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        var n = document.getElementById('onl-n');
+        if (n) n.textContent = d.count;
+        var dot = box.querySelector('.dot');
+        if (dot) dot.className = 'dot' + (d.count ? '' : ' off');
+        var ul = document.getElementById('onl-list');
+        if (ul) {
+          ul.innerHTML = d.users.length ? d.users.map(function (u) {
+            return '<li><span class="nmx">' + u.name + (u.me ? ' (شما)' : '') + '</span>' +
+                   '<span class="mut">' + u.page + ' — ' + u.ago + '</span></li>';
+          }).join('') : '<li class="mut">کسی آنلاین نیست.</li>';
+        }
+      })
+      .catch(function () {});
+  }
+  refresh();
+  setInterval(refresh, 20000);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) refresh();
+  });
+})();
+"""
+
+
 def layout(user, title, body, active=None, msg=None, err=None, p=False, crumbs=None):
     if user:
         links = "".join(
             '<a href="%s" class="%s">%s</a>' % (u, "on" if u == active else "", esc(t))
             for u, t, perm in NAV if perm is None or can(user, perm) or user["role"] == "observer")
         _nm = esc(user["full_name"] or user["username"])
-        _ini = esc((user["full_name"] or user["username"] or "؟").strip()[:1])
-        bar = ('<header><div class="brand"><span class="lg">%s</span>حسابداری بارچالانی</div>'
-               '<nav>%s</nav>'
-               '<div class="who"><span class="av">%s</span>'
-               '<span class="nm"><b>%s</b><span>%s</span></span>'
-               '<a href="/logout">خروج</a></div></header>'
-               % (esc((settings_dict().get("company_name") or "بارچالانی")[:1]),
-                  links, _ini, _nm, esc(ROLE_LABEL.get(user["role"], user["role"]))))
+        _av = avatar_url(user["id"])
+        bar = ('<header><div class="brand">' + root_logo()
+               + '<span class="bname">' + esc(app_name()) + '</span></div>'
+               '<nav>' + links + '</nav><div class="who">'
+               + ('<img class="avt" src="%s" alt="عکس کاربر">' % _av if _av else '')
+               + online_pill(user)
+               + '<a class="nm" href="/profile" title="پروفایل و عکس من"><b>' + _nm + '</b><span>'
+               + esc(ROLE_LABEL.get(user["role"], user["role"])) + '</span></a>'
+               '<a class="out" href="/logout">خروج</a></div></header>')
     else:
-        bar = ('<header><div class="brand"><span class="lg">%s</span>حسابداری بارچالانی</div>'
-               '</header>' % esc((settings_dict().get("company_name") or "بارچالانی")[:1]))
+        bar = ('<header><div class="brand">' + root_logo()
+               + '<span class="bname">' + esc(app_name()) + '</span></div></header>')
     if crumbs:
         parts = []
         for i, (label, url) in enumerate(crumbs):
@@ -988,11 +1201,12 @@ def layout(user, title, body, active=None, msg=None, err=None, p=False, crumbs=N
                     'دانلود اکسل این گزارش</a></div>'
                     + body)
         tail = ''
-    script = "" if p else "<script>" + APP_JS + "</script>"
+    script = "" if p else "<script>" + APP_JS + ONLINE_JS + "</script>"
     page = ('<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             "<title>%s</title><style>%s%s</style></head><body class=\"%s\">%s<main>%s%s%s</main></body></html>"
-            % (esc(title), CSS, PRINT_REPORT_CSS if p else "", "printing" if p else "", bar, msgs, body, tail))
+            % (esc(title), CSS + ("" if p else root_watermark_css()), PRINT_REPORT_CSS if p else "",
+               "printing" if p else "", bar, msgs, body, tail))
     return page.replace("</body></html>", script + "</body></html>")
 
 
@@ -1663,6 +1877,157 @@ def h_cost_type_save(c):
 
 
 # ---------------- کاربران ----------------
+# ---------------- عکس کاربر / پروفایل / آنلاین‌ها ----------------
+def save_avatar(uid, raw):
+    """عکس کاربر را ذخیره می‌کند؛ (ok, پیام)."""
+    if not raw:
+        return True, ""
+    if len(raw) > 700_000:
+        return False, "عکس بزرگ است (بیشتر از 700 کیلوبایت)؛ کوچک‌تر کنید."
+    head = raw[:16]
+    if head[:2] == b"\xff\xd8":
+        mime = "image/jpeg"
+    elif head[:8] == b"\x89PNG\r\n\x1a\n":
+        mime = "image/png"
+    elif head[:3] == b"GIF":
+        mime = "image/gif"
+    elif head[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        mime = "image/webp"
+    elif b"<svg" in raw[:400].lower():
+        mime = "image/svg+xml"
+    else:
+        return False, "فایل عکس شناسایی نشد؛ PNG، JPG، WEBP یا SVG بفرستید."
+    ex("""INSERT INTO user_avatars(user_id,mime,data,updated_at) VALUES(?,?,?,datetime('now'))
+          ON CONFLICT(user_id) DO UPDATE SET mime=excluded.mime, data=excluded.data,
+          updated_at=excluded.updated_at""", (uid, mime, raw))
+    return True, ""
+
+
+TINY_PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05"
+            b"\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82")
+
+
+def h_avatar(c, uid):
+    """سرو کردن عکس کاربر (اگر نبود، یک پیکسل شفاف)."""
+    row = q("SELECT mime, data FROM user_avatars WHERE user_id=?", (int(uid),), one=True)
+    if not row:
+        return ("raw", ("image/png", TINY_PNG, None))
+    return ("raw", (row["mime"], bytes(row["data"]), None))
+
+
+def h_api_online(c):
+    """فهرست زنده کاربران آنلاین (برای نوار بالا)."""
+    if not c.user:
+        return ("json", {"count": 0, "users": []})
+    data = []
+    for u in online_users():
+        data.append({"name": u["full_name"] or u["username"],
+                     "page": page_label(u["last_page"]), "ago": ago_text(u["secs"]),
+                     "me": u["id"] == c.user["id"]})
+    return ("json", {"count": len(data), "users": data})
+
+
+def h_online(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    now_list = online_users()
+    rows_now = [dict(name='<b>%s</b>' % esc(x["full_name"] or x["username"]),
+                     user=esc(x["username"]), role=esc(ROLE_LABEL.get(x["role"], x["role"])),
+                     page=esc(page_label(x["last_page"])), ago=esc(ago_text(x["secs"])))
+                for x in now_list]
+    recent = []
+    for x in q("""SELECT u.*, CAST(strftime('%s','now') - strftime('%s', u.last_seen) AS INTEGER) secs
+                  FROM users u WHERE COALESCE(u.last_seen,'')<>'' ORDER BY u.last_seen DESC LIMIT 30"""):
+        on = (x["secs"] is not None) and (x["secs"] <= ONLINE_WINDOW_MIN * 60)
+        recent.append(dict(name=esc(x["full_name"] or x["username"]), user=esc(x["username"]),
+                           role=esc(ROLE_LABEL.get(x["role"], x["role"])),
+                           page=esc(page_label(x["last_page"])), ago=esc(ago_text(x["secs"])),
+                           status=('<span style="color:#0f9d76">● آنلاین</span>' if on
+                                   else '<span class="mut">آفلاین</span>')))
+    body = ('<h1>کاربران آنلاین</h1>'
+            '<p class="mut">«آنلاین» یعنی در %d دقیقه اخیر روی سیستم کار کرده باشد. این صفحه هر ۲۰ ثانیه '
+            'خودکار به‌روز می‌شود.</p>' % ONLINE_WINDOW_MIN
+            + rows_to_table(rows_now, [("name", "کاربر", "", True), ("user", "نام کاربری"),
+                                       ("role", "نقش"), ("page", "آخرین صفحه"), ("ago", "آخرین فعالیت")],
+                            empty="همین حالا کسی آنلاین نیست.")
+            + '<h2 style="margin-top:20px">آخرین فعالیت‌ها</h2>'
+            + rows_to_table(recent, [("name", "کاربر"), ("user", "نام کاربری"), ("role", "نقش"),
+                                     ("status", "وضعیت", "", True), ("page", "آخرین صفحه"),
+                                     ("ago", "آخرین فعالیت")],
+                            empty="هنوز فعالیتی ثبت نشده است."))
+    return ("html", layout(u, "کاربران آنلاین", body, "/online"))
+
+
+def h_profile(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    row = q("SELECT * FROM users WHERE id=?", (u["id"],), one=True)
+    av = avatar_url(u["id"])
+    if av:
+        photo = ('<img src="' + esc(av) + '" alt="عکس من" style="width:96px;height:96px;'
+                 'border-radius:50%;object-fit:cover;border:1px solid #cbd5e1">')
+    else:
+        photo = ('<p class="mut">عکسی برای شما ثبت نشده است؛ تا وقتی عکس نگذارید، در نوار بالا '
+                 'هیچ دایره‌ای نشان داده نمی‌شود.</p>')
+    body = ('<h1>پروفایل من</h1>'
+            '<div class="card"><h2>عکس کاربر</h2>' + photo +
+            '<form method="post" action="/profile/avatar" enctype="multipart/form-data">'
+            '<div class="f"><label>انتخاب عکس (PNG، JPG، WEBP — کمتر از ۷۰۰ کیلوبایت)</label>'
+            '<input type="file" name="avatar" accept="image/png,image/jpeg,image/webp,image/gif" '
+            'style="width:auto"></div>'
+            + ('<label class="mut" style="display:block;margin:6px 0"><input type="checkbox" '
+               'name="remove_avatar" value="1" style="width:auto"> عکس فعلی حذف شود</label>' if av else '')
+            + '<div class="actions"><button class="btn">ذخیره عکس</button></div></form></div>'
+            '<div class="card"><h2>تغییر رمز عبور</h2>'
+            '<form method="post" action="/profile/password">'
+            '<div class="form-grid">'
+            '<div class="f"><label>رمز فعلی</label><input type="password" name="old_password" autocomplete="current-password"></div>'
+            '<div class="f"><label>رمز جدید</label><input type="password" name="new_password" autocomplete="new-password"></div>'
+            '<div class="f"><label>تکرار رمز جدید</label><input type="password" name="new_password2" autocomplete="new-password"></div>'
+            '</div><div class="actions"><button class="btn">تغییر رمز</button></div></form></div>'
+            '<div class="card"><h2>مشخصات</h2><p class="mut">نام کاربری: <b>' + esc(row["username"]) +
+            '</b> | نام: <b>' + esc(row["full_name"]) + '</b> | نقش: <b>' +
+            esc(ROLE_LABEL.get(row["role"], row["role"])) +
+            '</b><br>برای تغییر نام و نقش با مدیر سیستم تماس بگیرید.</p></div>')
+    return ("html", layout(u, "پروفایل", body, "/profile", c.query.get("msg")))
+
+
+def h_profile_avatar(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    if c.g("remove_avatar"):
+        ex("DELETE FROM user_avatars WHERE user_id=?", (u["id"],))
+        return msg_ok(c, "/profile", "عکس شما حذف شد.")
+    raw = c.form.get("__avatar") or b""
+    if not raw:
+        return msg_ok(c, "/profile", "عکسی انتخاب نشده بود.")
+    ok, msg = save_avatar(u["id"], raw)
+    if not ok:
+        return msg_ok(c, "/profile", msg)
+    return msg_ok(c, "/profile", "عکس شما ذخیره شد.")
+
+
+def h_profile_password(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    row = q("SELECT * FROM users WHERE id=?", (u["id"],), one=True)
+    if not check_pw(c.g("old_password"), row["password"]):
+        return msg_ok(c, "/profile", "رمز فعلی درست نیست؛ رمز تغییر نکرد.")
+    n1, n2 = c.g("new_password"), c.g("new_password2")
+    if len(n1) < 5:
+        return msg_ok(c, "/profile", "رمز جدید باید حداقل ۵ حرف باشد.")
+    if n1 != n2:
+        return msg_ok(c, "/profile", "رمز جدید و تکرار آن یکی نیست.")
+    from db import hash_pw
+    ex("UPDATE users SET password=? WHERE id=?", (hash_pw(n1), u["id"]))
+    return msg_ok(c, "/profile", "رمز عبور تغییر کرد.")
+
+
 def h_users(c):
     r = need(c.user, "user")
     if r:
@@ -5566,6 +5931,8 @@ def h_settings(c):
     body = ('<h1>تنظیمات سربرگ و فوتر فاکتور</h1><div class="card">'
             '<form method="post" action="/settings/save" enctype="multipart/form-data">'
             '<div class="form-grid">'
+            + txt("app_name", "نام برنامه (روی نوار بالا)", st.get("app_name", DEFAULT_APP_NAME),
+                  hint="مثلاً «حسابداری ریشه» — این نام با لوگوی شرکت در فاکتور فرق دارد.")
             + "".join(txt(k, lbl, st.get(k, "")) for k, lbl in COMPANY_KEYS)
             + txt("lock_date", "قفل اسناد تا تاریخ (جلالی)", st.get("lock_date", ""),
                   hint="مثلاً 1405/06/31 — ثبت و تغییر فاکتور، تانکر و روزنامه تا این تاریخ بسته می‌شود. خالی = بدون قفل")
@@ -5589,6 +5956,7 @@ def h_settings_save(c):
         return r
     for k, _ in COMPANY_KEYS:
         set_setting(k, c.g(k))
+    set_setting("app_name", (c.g("app_name") or "").strip() or DEFAULT_APP_NAME)
     lk = c.g("lock_date").strip()
     if lk:
         try:
@@ -6412,6 +6780,12 @@ ROUTES = [
     ("POST", r"^/invoices/delete$", h_invoice_delete),
     ("POST", r"^/journal/save$", h_journal_save),
     ("GET", r"^/journal/xlsx$", h_journal_xlsx),
+    ("GET", r"^/avatars/(\d+)$", h_avatar),
+    ("GET", r"^/api/online$", h_api_online),
+    ("GET", r"^/online$", h_online),
+    ("GET", r"^/profile$", h_profile),
+    ("POST", r"^/profile/avatar$", h_profile_avatar),
+    ("POST", r"^/profile/password$", h_profile_password),
     ("GET", r"^/items/search$", h_items_search),
     ("GET", r"^/items/xlsx$", h_items_xlsx),
     ("POST", r"^/items/xlsx$", h_items_xlsx),
@@ -6482,7 +6856,7 @@ class App(BaseHTTPRequestHandler):
             if "multipart/form-data" in ctype:
                 parts = parse_multipart(body, ctype)
                 for k, v in parts.items():
-                    if k in ("logo", "file"):
+                    if k in ("logo", "file", "avatar"):
                         form["__" + k] = v
                         form[k] = v.decode("utf-8", "replace")
                     else:
@@ -6491,6 +6865,8 @@ class App(BaseHTTPRequestHandler):
                 _pv = urllib.parse.parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True)
                 form = {k: (v[0] if len(v) == 1 else ",".join(v)) for k, v in _pv.items()}
         user = self.session_user()
+        if user and not path.startswith(("/static/", "/avatars/", "/api/online")):
+            touch_presence(user, path)
         if method == "GET" and path.startswith("/static/"):
             got = static_file(path[len("/static/"):])
             if got:

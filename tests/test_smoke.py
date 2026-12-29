@@ -501,6 +501,43 @@ def main():
     check("کلید ناشناخته بدون آیکن می‌ماند", 'class="bi"' not in server.decorate_buttons(
         '<button class="btn">کلید دلخواه</button>'))
 
+    # ---- بخش ۱۷: برند ریشه، واترمارک، عکس کاربر، آنلاین‌ها ----
+    check("نام برنامه پیش‌فرض «حسابداری ریشه» است", server.DEFAULT_APP_NAME == "حسابداری ریشه")
+    _lg = server.root_logo(22)
+    check("لوگوی برنامه SVG ریشه است", '<svg' in _lg and 'stroke="currentColor"' in _lg)
+    _wm = server.root_watermark_css()
+    check("واترمارک ریشه روی پس‌زمینه ساخته می‌شود",
+          "body::before" in _wm and "data:image/svg+xml" in _wm and "pointer-events:none" in _wm)
+    check("واترمارک نسبت به محتوا عقب است", "header{position:relative;z-index:50}" in _wm)
+    check("نام برنامه از تنظیمات خوانده می‌شود", callable(server.app_name))
+    _uid = q("SELECT id FROM users WHERE username='admin'", one=True)["id"]
+    check("کاربر بدون عکس، آدرس عکس ندارد", server.avatar_url(_uid) == "")
+    ex("INSERT INTO user_avatars(user_id,mime,data,updated_at) VALUES(?,?,?,datetime('now')) "
+       "ON CONFLICT(user_id) DO UPDATE SET data=excluded.data", (_uid, "image/png", server.TINY_PNG))
+    check("عکس کاربر ذخیره و آدرس‌دهی می‌شود", server.avatar_url(_uid).startswith("/avatars/%d" % _uid)
+          and server.has_avatar(_uid))
+    check("عکس نامعتبر رد می‌شود", server.save_avatar(_uid, b"not-an-image")[0] is False)
+    _ok, _ = server.save_avatar(_uid, server.TINY_PNG)
+    check("عکس معتبر پذیرفته می‌شود", _ok is True and server.has_avatar(_uid))
+    ex("DELETE FROM user_avatars WHERE user_id=?", (_uid,))
+    check("حذف عکس کاربر کار می‌کند", not server.has_avatar(_uid))
+    server.touch_presence({"id": _uid}, "/invoices")
+    _row = q("SELECT last_seen, last_page FROM users WHERE id=?", (_uid,), one=True)
+    check("حضور کاربر ثبت می‌شود", bool(_row["last_seen"]) and _row["last_page"] == "/invoices")
+    check("برچسب صفحه فارسی است", server.page_label("/invoices") == "فاکتورها"
+          and server.page_label("/online") == "آنلاین‌ها")
+    _on = server.online_users()
+    check("کاربران آنلاین با زمان فعالیت برمی‌گردند",
+          any(x["id"] == _uid and isinstance(x["secs"], int) for x in _on), _on)
+    check("«همین حالا» برای فعالیت لحظه‌ای", server.ago_text(3) == "همین حالا")
+    _pill = server.online_pill({"id": _uid, "username": "admin", "full_name": "مدیر سیستم", "role": "admin"})
+    check("نشان آنلاین در نوار بالا ساخته می‌شود",
+          'id="onl"' in _pill and "onl-list" in _pill and "/online" in _pill)
+    check("اسکریپت به‌روزرسانی آنلاین‌ها به API وصل است",
+          "/api/online" in server.ONLINE_JS and "setInterval" in server.ONLINE_JS)
+    check("اسکریپت آنلاین‌ها تگ script تکراری ندارد",
+          "<script>" not in server.ONLINE_JS and "</script>" not in server.ONLINE_JS)
+
     print()
     if fails:
         print("ناموفق: %d تست" % len(fails))

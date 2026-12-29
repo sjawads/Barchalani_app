@@ -21,6 +21,14 @@ CREATE TABLE IF NOT EXISTS users(
   account_id INTEGER                -- برای نقش محصول‌کننده: حساب مرتبط
 );
 
+-- عکس کاربر (اختیاری) — اگر نباشد، هیچ دایره‌ای در نوار بالا نشان داده نمی‌شود
+CREATE TABLE IF NOT EXISTS user_avatars(
+  user_id INTEGER PRIMARY KEY REFERENCES users(id),
+  mime TEXT NOT NULL DEFAULT 'image/png',
+  data BLOB NOT NULL,
+  updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS settings(
   key TEXT PRIMARY KEY,
   value TEXT
@@ -315,6 +323,9 @@ MIGRATIONS = [
     # ضریب «فی تن» روی هر ردیف هزینه: مبلغ = ضریب × وزن ÷ 1000
     ("item_costs", "coef", "REAL NOT NULL DEFAULT 0"),
     ("contracts", "pt_afn_to_usd", "INTEGER NOT NULL DEFAULT 1"),
+    # آخرین حضور کاربر (برای نمایش «آنلاین‌ها»)
+    ("users", "last_seen", "TEXT DEFAULT ''"),
+    ("users", "last_page", "TEXT DEFAULT ''"),
 ]
 
 
