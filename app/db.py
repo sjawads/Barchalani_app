@@ -29,6 +29,28 @@ CREATE TABLE IF NOT EXISTS user_avatars(
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+-- تاریخچه فعالیت‌ها: چه کسی، چه زمانی، چه کاری کرد
+CREATE TABLE IF NOT EXISTS activity_log(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,                  -- تاریخ/ساعت میلادی محلی افغانستان: YYYY-MM-DD HH:MM:SS
+  jdate TEXT NOT NULL DEFAULT '',    -- همان لحظه به شمسی: 1405/09/07
+  jtime TEXT NOT NULL DEFAULT '',    -- ساعت: 14:32
+  user_id INTEGER,
+  username TEXT DEFAULT '',
+  full_name TEXT DEFAULT '',
+  role TEXT DEFAULT '',
+  action TEXT NOT NULL,              -- «حذف تانکر»، «ثبت فاکتور»، …
+  entity TEXT DEFAULT '',            -- تانکر / فاکتور / روزنامه / …
+  entity_id TEXT DEFAULT '',         -- شناسه رکورد (اگر باشد)
+  summary TEXT DEFAULT '',           -- شرح دقیق: پلاک/شماره فاکتور/مبلغ
+  result TEXT DEFAULT '',            -- پیام نتیجه («به سطل بازیافت رفت»)
+  path TEXT DEFAULT '',              -- مسیر درخواست
+  ip TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity_log(ts);
+CREATE INDEX IF NOT EXISTS idx_activity_user ON activity_log(user_id);
+CREATE INDEX IF NOT EXISTS idx_activity_entity ON activity_log(entity, entity_id);
+
 CREATE TABLE IF NOT EXISTS settings(
   key TEXT PRIMARY KEY,
   value TEXT

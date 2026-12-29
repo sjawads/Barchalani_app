@@ -538,6 +538,51 @@ def main():
     check("اسکریپت آنلاین‌ها تگ script تکراری ندارد",
           "<script>" not in server.ONLINE_JS and "</script>" not in server.ONLINE_JS)
 
+    # ---- بخش ۱۸: تاریخچه فعالیت‌ها + نوار کاربر پایین چپ ----
+    check("هر کار عنوان فارسی و نوع رکورد دارد",
+          server.act_rule("/items/save")[:2] == ("ثبت/ویرایش تانکر", "تانکر")
+          and server.act_rule("/invoices/delete")[:2] == ("حذف فاکتور", "فاکتور")
+          and server.act_rule("/journal/save")[1] == "روزنامه")
+    check("هر پنج عملیات گروهی تانکر عنوان دارد",
+          len(server.ACT_BULK) == 5 and "purge" in server.ACT_BULK and "restore" in server.ACT_BULK)
+    check("کارهای GETی که داده را تغییر می‌دهند هم ثبت می‌شوند",
+          any(r[1].startswith("صفر کردن") for r in server.ACT_GET_RULES)
+          and any(r[1].startswith("بازمحاسبه") for r in server.ACT_GET_RULES))
+    _tank = q("SELECT * FROM items ORDER BY id LIMIT 1", one=True)
+    server.log_activity({"id": _uid, "username": "admin", "full_name": "مدیر سیستم", "role": "admin"},
+                        "حذف تانکر (سطل بازیافت)", "تانکر", _tank["id"],
+                        server.act_describe("تانکر", _tank["id"]), "تست تاریخچه", "/items/bulk", "127.0.0.1")
+    _row = q("SELECT * FROM activity_log WHERE result='تست تاریخچه'", one=True)
+    check("فعالیت با کاربر، تاریخ شمسی و ساعت ثبت می‌شود",
+          bool(_row) and _row["jdate"].count("/") == 2 and len(_row["jtime"]) == 5
+          and _row["username"] == "admin" and _row["action"] == "حذف تانکر (سطل بازیافت)", dict(_row) if _row else None)
+    _desc = server.act_describe("تانکر", _tank["id"])
+    check("شرح فعالیت، تانکر را با بارنامه/پلاک نشان می‌دهد",
+          (not _tank["waybill_no"] or ("بارنامه " + str(_tank["waybill_no"])) in _desc), _desc)
+    _found = server.activity_rows(qtxt="تست تاریخچه")
+    check("جستجوی تاریخچه ردیف را پیدا می‌کند", len(_found) == 1 and _found[0]["id"] == _row["id"])
+    check("فیلتر کاربر تاریخچه کار می‌کند",
+          len(server.activity_rows(user_id=_uid, qtxt="تست تاریخچه")) == 1
+          and len(server.activity_rows(user_id=99999, qtxt="تست تاریخچه")) == 0)
+    check("فیلتر بازه تاریخ شمسی تاریخچه کار می‌کند",
+          len(server.activity_rows(fr=_row["jdate"], to=_row["jdate"], qtxt="تست تاریخچه")) == 1)
+    check("جدول تاریخچه شامل نام کاربر و شرح است",
+          "مدیر سیستم" in server.activity_table(_found) and "تست تاریخچه" in server.activity_table(_found))
+    check("تاریخچه فقط برای مدیر و ناظر است",
+          bool(server.can_activity({"role": "admin"})) and bool(server.can_activity({"role": "observer"}))
+          and not server.can_activity({"role": "registrar"}))
+    ex("DELETE FROM activity_log WHERE result='تست تاریخچه'")
+    check("ردیف آزمایشی تاریخچه پاک شد",
+          q("SELECT id FROM activity_log WHERE result='تست تاریخچه'", one=True) is None)
+    check("نوار کاربر از هدر جدا و ثابت در پایین چپ است",
+          ".userdock{position:fixed;left:14px;bottom:14px" in server.CSS
+          and 'class="userdock"' in server.layout({"id": 1, "username": "admin", "full_name": "مدیر",
+                                                   "role": "admin"}, "تست", "بدنه")
+          and 'class="who"' not in server.layout({"id": 1, "username": "admin", "full_name": "مدیر",
+                                                  "role": "admin"}, "تست", "بدنه"))
+    check("پاپ‌آپ آنلاین‌ها به سمت بالا باز می‌شود",
+          ".userdock .onl-pop{position:absolute;bottom:calc(100% + 10px)" in server.CSS)
+
     print()
     if fails:
         print("ناموفق: %d تست" % len(fails))

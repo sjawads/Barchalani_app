@@ -128,25 +128,49 @@ header nav a{color:#dff7f4;padding:7px 11px;border-radius:9px;line-height:1.1;wh
 header nav a:hover{background:#ffffff1f;border-color:#ffffff2e;color:#fff;text-decoration:none;transform:translateY(-1px)}
 header nav a.on{background:#ffffff;color:#0b5563;font-weight:700;border-color:#ffffff;
   box-shadow:0 4px 14px -6px #00000066}
-header .who{margin-inline-start:auto;display:flex;align-items:center;gap:9px;font-size:12.5px;
-  background:#ffffff14;border:1px solid #ffffff26;border-radius:12px;padding:6px 11px;white-space:nowrap}
-header .who .av{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:11.5px;
-  font-weight:700;background:#ffffff26;border:1px solid #ffffff3d}
-header .who .nm{display:flex;flex-direction:column;line-height:1.35;color:#fff;text-decoration:none}
-header .who .nm b{font-weight:600;font-size:12.5px}
-header .who .nm span{opacity:.75;font-size:11px}
-header .who .nm:hover b{text-decoration:underline}
-header .who a.out{color:#fff;background:#ffffff1f;border:1px solid #ffffff33;border-radius:8px;
+/* ---------- نوار کاربر (پایین سمت چپ صفحه، ثابت) ---------- */
+.userdock{position:fixed;left:14px;bottom:14px;z-index:70;display:flex;align-items:center;gap:9px;
+  font-size:12.5px;background:linear-gradient(120deg,#0b5563,#0d6b7a 60%,#0f766e);color:#fff;
+  border:1px solid #ffffff2e;border-radius:13px;padding:6px 11px;white-space:nowrap;
+  box-shadow:0 10px 28px -12px #0b556399,inset 0 -1px 0 #ffffff1f}
+.userdock .avt{width:26px;height:26px;border-radius:50%;object-fit:cover;
+  border:1.5px solid #ffffff66;background:#ffffff1f}
+.userdock .nm{display:flex;flex-direction:column;line-height:1.35;color:#fff;text-decoration:none}
+.userdock .nm b{font-weight:600;font-size:12.5px}
+.userdock .nm span{opacity:.75;font-size:11px}
+.userdock .nm:hover b{text-decoration:underline}
+.userdock a.out{color:#fff;background:#ffffff1f;border:1px solid #ffffff33;border-radius:8px;
   padding:3px 9px;font-size:11.5px}
-header .who a.out:hover{background:#ffffff33;text-decoration:none}
+.userdock a.out:hover{background:#ffffff33;text-decoration:none}
+.userdock .onl{position:relative}
+.userdock .onl summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;
+  background:#ffffff14;border:1px solid #ffffff2e;border-radius:11px;padding:4px 9px;font-size:12px;
+  color:#eafffb;user-select:none}
+.userdock .onl summary::-webkit-details-marker{display:none}
+.userdock .onl .dot{width:7px;height:7px;border-radius:50%;background:#34d399;
+  box-shadow:0 0 0 3px #34d39933;animation:onlp 2s infinite}
+.userdock .onl .dot.off{background:#94a3b8;box-shadow:none;animation:none}
+@keyframes onlp{0%,100%{opacity:1}50%{opacity:.45}}
+/* پاپ‌آپ آنلاین‌ها از پایین باز می‌شود (نوار کاربر پایین صفحه است) */
+.userdock .onl-pop{position:absolute;bottom:calc(100% + 10px);left:0;min-width:240px;max-width:340px;z-index:80;
+  background:#fff;color:#0f172a;border:1px solid #cbd5e1;border-radius:12px;padding:8px;
+  box-shadow:0 18px 40px #0f172a2e}
+.userdock .onl-pop .onl-h{font-size:11.5px;font-weight:700;color:#0d6b7a;padding:4px 6px 6px}
+.userdock .onl-pop ul{list-style:none;margin:0;padding:0;max-height:240px;overflow:auto}
+.userdock .onl-pop li{display:block;padding:6px 8px;border-radius:8px;font-size:12.5px;line-height:1.5}
+.userdock .onl-pop li .nmx{display:block;font-weight:700;white-space:nowrap}
+.userdock .onl-pop li:hover{background:#f1f5f9}
+.userdock .onl-pop li .mut{display:block;font-size:11px;white-space:nowrap}
+.userdock .onl-pop .onl-all{display:block;text-align:center;margin-top:6px;padding:6px;border-radius:8px;
+  background:#e6f4f3;color:#0d6b7a;font-size:12px;font-weight:600}
 @media (max-width:760px){
   header{padding:0 10px;gap:8px}
   header nav{font-size:12.2px;width:100%;padding:0 0 8px;order:3}
   header nav a{padding:6px 9px}
-  header .who{margin-inline-start:auto;padding:5px 8px}
-  header .who .nm{display:none}
+  .userdock{left:8px;bottom:8px;gap:7px;padding:5px 8px;font-size:12px}
+  .userdock .nm{display:none}
 }
-main{padding:20px 18px 40px;max-width:1440px;margin:0 auto}
+main{padding:20px 18px 82px;max-width:1440px;margin:0 auto}
 h1{font-size:21px;font-weight:700;margin:0 0 16px;letter-spacing:-.3px;padding-inline-start:11px;border-inline-start:4px solid var(--acc);line-height:1.5}
 h2{font-size:15.5px;font-weight:700;margin:18px 0 10px;color:#0f172a}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px;box-shadow:0 1px 3px #0f172a0d,0 8px 24px -18px #0f172a33}
@@ -314,6 +338,7 @@ NAV = [
     ("/cost-types", "کاتالوگ هزینه", "masters"),
     ("/items/fields", "کاتالوگ مشخصات تانکر", "masters"),
     ("/users", "کاربران", "user"),
+    ("/activity", "تاریخچه فعالیت", "settings"),
     ("/settings", "تنظیمات فاکتور", "settings"),
 ]
 
@@ -1095,21 +1120,25 @@ def ago_text(secs):
 
 
 def online_pill(user, users_list=None):
-    """نشان «آنلاین» در نوار بالا + فهرست بازشو."""
+    """نشان «آنلاین» در نوار کاربر + فهرست بازشو (به سمت بالا باز می‌شود)."""
     users_list = online_users() if users_list is None else users_list
     n = len(users_list)
     items = []
     for u in users_list:
         me = " (شما)" if user and u["id"] == user["id"] else ""
-        items.append('<li><b>%s</b>%s<span class="mut">%s — %s</span></li>'
+        items.append('<li><span class="nmx">%s%s</span><span class="mut">%s — %s</span></li>'
                      % (esc(u["full_name"] or u["username"]), me,
                         esc(page_label(u["last_page"])), esc(ago_text(u["secs"]))))
+    more = ""
+    if can_activity(user):
+        more = '<a class="onl-all" href="/activity" style="margin-top:4px">تاریخچه فعالیت‌ها</a>'
     return ('<details class="onl" id="onl">'
             '<summary><span class="dot%s"></span><span id="onl-n">%d</span> آنلاین</summary>'
             '<div class="onl-pop"><div class="onl-h">هم‌اکنون روی سیستم (%d نفر)</div>'
             '<ul id="onl-list">%s</ul>'
-            '<a class="onl-all" href="/online">همه فعالیت‌ها</a></div></details>'
-            % ("" if n else " off", n, n, "".join(items) or '<li class="mut">کسی آنلاین نیست.</li>'))
+            '<a class="onl-all" href="/online">کاربران آنلاین</a>%s</div></details>'
+            % ("" if n else " off", n, n,
+               "".join(items) or '<li class="mut">کسی آنلاین نیست.</li>', more))
 
 
 ONLINE_JS = """
@@ -1143,6 +1172,373 @@ ONLINE_JS = """
 """
 
 
+# ---------------- تاریخچه فعالیت‌ها ----------------
+# هر عملیات ثبت/ویرایش/حذف با نام کاربر، زمان (شمسی و میلادی) و شرح دقیق ذخیره می‌شود
+# تا در کار چند‌کاربره معلوم باشد «چه کسی، کِی، چه کاری کرد».
+ACT_RULES = [
+    ("/login", "ورود به سیستم", "کاربر", None),
+    ("/logout", "خروج از سیستم", "کاربر", None),
+    ("/accounts/save", "ثبت/ویرایش حساب", "حساب", "id"),
+    ("/accounts/delete", "حذف حساب", "حساب", "id"),
+    ("/accounts/open", "بازکردن حساب", "حساب", "id"),
+    ("/products/save", "ثبت/ویرایش کالا", "کالا", "id"),
+    ("/ports/save", "ثبت/ویرایش بندر", "بندر", "id"),
+    ("/licenses/save", "ثبت/ویرایش جواز", "جواز", "id"),
+    ("/cost-types/save", "ثبت/ویرایش کاتالوگ هزینه", "کاتالوگ هزینه", "id"),
+    ("/users/save", "ثبت/ویرایش کاربر", "کاربر", "id"),
+    ("/contracts/save", "ثبت/ویرایش قرارداد", "قرارداد", "id"),
+    ("/contracts/close", "بستن قرارداد", "قرارداد", "id"),
+    ("/contracts/open", "بازکردن قرارداد", "قرارداد", "id"),
+    ("/contracts/delete", "حذف قرارداد", "قرارداد", "id"),
+    ("/items/fields/save", "ثبت/ویرایش مشخصه تانکر", "کاتالوگ مشخصات", "id"),
+    ("/items/fields/delete", "حذف مشخصه تانکر", "کاتالوگ مشخصات", "id"),
+    ("/items/fields/toggle", "تغییر وضعیت مشخصه تانکر", "کاتالوگ مشخصات", "id"),
+    ("/items/save", "ثبت/ویرایش تانکر", "تانکر", "id"),
+    ("/items/delete", "حذف تانکر (سطل بازیافت)", "تانکر", "ids"),
+    ("/items/bulk", "عملیات گروهی تانکرها", "تانکر", "ids"),
+    ("/items/costs/save", "ثبت هزینه‌های تانکر", "تانکر", "item_id"),
+    ("/items/costs/action", "عملیات هزینه‌های تانکر", "تانکر", "ids"),
+    ("/items/costs/import", "ورود هزینه‌ها از اکسل", "تانکر", "invoice_id"),
+    ("/items/import/commit", "ورود گروهی تانکرها از اکسل", "تانکر", None),
+    ("/items/new-invoice", "ساخت فاکتور از تانکرها", "فاکتور", None),
+    ("/items/xlsx", "خروجی اکسل تانکرها", "تانکر", "ids"),
+    ("/invoices/save", "ثبت/ویرایش فاکتور", "فاکتور", "id"),
+    ("/invoices/delete", "حذف فاکتور", "فاکتور", "id"),
+    ("/invoices/close", "بستن فاکتور", "فاکتور", "id"),
+    ("/invoices/open", "بازکردن فاکتور", "فاکتور", "id"),
+    ("/invoices/recalc-all", "بازمحاسبه جمع همه فاکتورها", "فاکتور", None),
+    ("/invoices/note/save", "ذخیره شرح فاکتور", "فاکتور", "id"),
+    ("/invoices/expense/save", "ثبت مصرف متفرقه", "فاکتور", "invoice_id"),
+    ("/invoices/expense/delete", "حذف مصرف متفرقه", "فاکتور", "invoice_id"),
+    ("/invoices/tranship/save", "ثبت ترانشیپ", "فاکتور", "invoice_id"),
+    ("/invoices/import", "ورود گروهی تانکرها از اکسل", "فاکتور", "invoice_id"),
+    ("/journal/save", "ثبت/ویرایش سند روزنامه", "روزنامه", "id"),
+    ("/journal/delete", "حذف سند روزنامه", "روزنامه", "id"),
+    ("/journal/import", "ورود روزنامه از اکسل", "روزنامه", None),
+    ("/oil/save", "ثبت رسید جنسی", "رسید جنسی", "id"),
+    ("/rates/save", "تغییر نرخ ارز", "تنظیمات", None),
+    ("/settings/save", "تغییر تنظیمات", "تنظیمات", None),
+    ("/profile/avatar", "تغییر عکس کاربر", "پروفایل", None),
+    ("/profile/password", "تغییر رمز عبور", "پروفایل", None),
+]
+
+# کارهایی که با GET انجام می‌شوند (صفر کردن، کپی، بازمحاسبه) هم ثبت می‌شوند
+ACT_GET_RULES = [
+    (r"^/items/(\d+)/customer/zero$", "صفر کردن سمت مشتری (تانکر)", "تانکر"),
+    (r"^/items/(\d+)/producer/zero$", "صفر کردن سمت محصول‌کننده (تانکر)", "تانکر"),
+    (r"^/items/(\d+)/producer/copy$", "کپی هزینه مشتری به محصول‌کننده", "تانکر"),
+    (r"^/items/(\d+)/recalc$", "بازمحاسبه تانکر", "تانکر"),
+    (r"^/contracts/(\d+)/recalc$", "بازمحاسبه قرارداد", "قرارداد"),
+]
+
+# انواع عملیات گروهی تانکرها
+ACT_BULK = {
+    "move": "انتقال تانکر به فاکتور دیگر",
+    "free": "برداشتن تانکر از فاکتور",
+    "delete": "حذف تانکر (سطل بازیافت)",
+    "restore": "بازگرداندن تانکر از سطل بازیافت",
+    "purge": "حذف همیشگی تانکر",
+}
+
+ACT_ENTITY_SQL = {
+    "تانکر": "SELECT waybill_no, plate, date FROM items WHERE id=?",
+    "فاکتور": "SELECT number, date FROM invoices WHERE id=?",
+    "حساب": "SELECT name FROM accounts WHERE id=?",
+    "قرارداد": "SELECT name FROM contracts WHERE id=?",
+    "کاربر": "SELECT full_name, username FROM users WHERE id=?",
+    "کالا": "SELECT name FROM products WHERE id=?",
+    "بندر": "SELECT name FROM ports WHERE id=?",
+    "کاتالوگ هزینه": "SELECT name FROM cost_types WHERE id=?",
+    "روزنامه": "SELECT note, amount_afn, amount_usd, date FROM journal WHERE id=?",
+}
+
+
+def act_rule(path):
+    """(عنوان کار، نوع رکورد، کلید شناسه) برای یک مسیر POST."""
+    for p, action, entity, id_key in ACT_RULES:
+        if p == path:
+            return action, entity, id_key
+    return "", "", None
+
+
+def _ids_of(form, key):
+    if not key:
+        return []
+    raw = form.get(key) or ""
+    out = []
+    for part in str(raw).replace(",", " ").split():
+        if part.isdigit():
+            out.append(int(part))
+    return out
+
+
+def act_describe(entity, rid):
+    """شرح خوانا از یک رکورد (پلاک/شماره فاکتور/نام…)."""
+    sql = ACT_ENTITY_SQL.get(entity)
+    if not sql or not rid:
+        return ""
+    try:
+        row = q(sql, (rid,), one=True)
+    except Exception:
+        row = None
+    if not row:
+        return ""
+    if entity == "تانکر":
+        bits = []
+        if row["waybill_no"]:
+            bits.append("بارنامه " + str(row["waybill_no"]))
+        if row["plate"]:
+            bits.append("پلاک " + str(row["plate"]))
+        if row["date"]:
+            bits.append("تاریخ " + str(row["date"]))
+        return " | ".join(bits)
+    if entity == "فاکتور":
+        return "شماره " + str(row["number"])
+    if entity == "کاربر":
+        return " | ".join(x for x in (row["full_name"], row["username"]) if x)
+    if entity == "روزنامه":
+        bits = []
+        if row["note"]:
+            bits.append(str(row["note"]))
+        if row["amount_afn"]:
+            bits.append("افغانی %s" % money(row["amount_afn"]))
+        if row["amount_usd"]:
+            bits.append("دالر %s" % money(row["amount_usd"]))
+        return " | ".join(bits)
+    return str(row["name"] or "")
+
+
+def act_summary(entity, ids, form):
+    """شرح کوتاه: یک رکورد با جزئیات، چند رکورد با شمارش."""
+    ids = [i for i in ids if i]
+    if not ids:
+        for k in ("note", "name", "number"):
+            if form.get(k):
+                return str(form[k])[:120]
+        return ""
+    if len(ids) == 1:
+        return act_describe(entity, ids[0]) or ("شناسه %d" % ids[0])
+    names = [act_describe(entity, i) for i in ids[:3]]
+    names = [n for n in names if n]
+    txt = "، ".join(names)
+    if len(ids) > 3:
+        txt += " و %d مورد دیگر" % (len(ids) - 3)
+    return txt or ("%d مورد" % len(ids))
+
+
+def act_result(res):
+    """پیام نتیجه از آدرس بازگشت (msg=…) — همان چیزی که کاربر روی صفحه می‌بیند."""
+    try:
+        if res and res[0] == "redirect":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(res[1]).query)
+            return (qs.get("msg") or [""])[0][:300]
+    except Exception:
+        pass
+    return ""
+
+
+def log_activity(user, action, entity="", entity_id="", summary="", result="", path="", ip=""):
+    """یک ردیف در تاریخچه فعالیت‌ها ثبت می‌کند."""
+    if not action:
+        return
+    now = J.datetime.now(J.AFG_TZ)
+    jy, jm, jd = J.g2j(now.year, now.month, now.day)
+    ex("""INSERT INTO activity_log(ts,jdate,jtime,user_id,username,full_name,role,
+             action,entity,entity_id,summary,result,path,ip)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+       (now.strftime("%Y-%m-%d %H:%M:%S"), "%04d/%02d/%02d" % (jy, jm, jd),
+        now.strftime("%H:%M"), (user or {}).get("id"), (user or {}).get("username") or "",
+        (user or {}).get("full_name") or "", (user or {}).get("role") or "",
+        action, entity or "", str(entity_id or ""), (summary or "")[:300],
+        (result or "")[:300], path or "", ip or ""))
+
+
+def act_form_summary(entity, form):
+    """شرح از خود فرم (وقتی رکورد تازه ساخته شده و شناسه نداریم)."""
+    if entity == "تانکر":
+        bits = []
+        if form.get("waybill_no"):
+            bits.append("بارنامه " + str(form["waybill_no"]))
+        if form.get("plate"):
+            bits.append("پلاک " + str(form["plate"]))
+        if form.get("date"):
+            bits.append("تاریخ " + str(form["date"]))
+        return " | ".join(bits)
+    if entity == "فاکتور":
+        return ("شماره " + str(form["number"])) if form.get("number") else ""
+    return ""
+
+
+def log_request(user, method, path, form, res, ip=""):
+    """ثبت خودکار نتیجه یک درخواست در تاریخچه (بدون دست‌زدن به تک‌تک هندلرها)."""
+    if not res or res[0] != "redirect":
+        return
+    action, entity, ids = "", "", []
+    if method == "POST":
+        action, entity, id_key = act_rule(path)
+        ids = _ids_of(form, id_key)
+        if path == "/items/bulk":
+            action = ACT_BULK.get((form.get("action") or form.get("op") or "").strip(), "")
+    elif method == "GET":
+        for rx, act, ent in ACT_GET_RULES:
+            mt = re.match(rx, path)
+            if mt:
+                action, entity = act, ent
+                ids = [int(g) for g in mt.groups() if g and g.isdigit()]
+                break
+    if not action:
+        return
+    msg = act_result(res)
+    # اگر کار انجام نشده باشد (پیام «انجام نشد»)، چیزی در تاریخچه ثبت نمی‌شود
+    if msg and ("انجام نشد" in msg or "تغییر نکرد" in msg or "پیدا نشد" in msg):
+        return
+    if path == "/login":
+        uname = (form.get("username") or "").strip()
+        row = q("SELECT * FROM users WHERE username=?", (uname,), one=True)
+        log_activity(dict(row) if row else None, action, entity, "",
+                     ("نام کاربری " + uname) if uname else "", msg, path, ip)
+        return
+    if user is None:
+        return
+    # اگر شناسه در فرم نبود، از آدرس بازگشت (‎/items/259‎) برداشته می‌شود
+    if not ids:
+        mt = re.search(r"/(\d+)(?:$|[?/])", urllib.parse.urlparse(res[1]).path)
+        if mt:
+            ids = [int(mt.group(1))]
+    summary = act_summary(entity, ids, form)
+    if not summary:
+        summary = act_form_summary(entity, form)
+    log_activity(user, action, entity, ",".join(str(i) for i in ids[:20]), summary, msg, path, ip)
+
+
+def activity_rows(user_id=None, action="", entity="", fr="", to="", qtxt="", limit=300):
+    """ردیف‌های تاریخچه با فیلتر کاربر/نوع کار/رکورد/بازه تاریخ شمسی/جستجو."""
+    sql = "SELECT * FROM activity_log WHERE 1=1"
+    args = []
+    if user_id:
+        sql += " AND user_id=?"
+        args.append(int(user_id))
+    if action:
+        sql += " AND action=?"
+        args.append(action)
+    if entity:
+        sql += " AND entity=?"
+        args.append(entity)
+    if fr and to:
+        sql += " AND substr(jdate,1,10) BETWEEN ? AND ?"
+        args += [fr, to]
+    elif fr:
+        sql += " AND substr(jdate,1,10)>=?"
+        args.append(fr)
+    elif to:
+        sql += " AND substr(jdate,1,10)<=?"
+        args.append(to)
+    if qtxt:
+        sql += (" AND (summary LIKE ? OR result LIKE ? OR username LIKE ? OR full_name LIKE ?"
+                " OR entity_id LIKE ? OR path LIKE ?)")
+        like = "%" + qtxt + "%"
+        args += [like] * 6
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(int(limit))
+    return q(sql, args)
+
+
+def activity_filters(c):
+    """فیلترهای تاریخچه فعالیت‌ها (بازه شمسی + جستجو)."""
+    fr = (c.query.get("from") or "").strip()
+    to = (c.query.get("to") or "").strip()
+    for name, val in (("from", fr), ("to", to)):
+        if val:
+            try:
+                fixed = J.fmt(J.parse(val))
+            except Exception:
+                fixed = ""
+            if name == "from":
+                fr = fixed
+            else:
+                to = fixed
+    return (fr, to, (c.query.get("q") or "").strip(),
+            (c.query.get("user") or "").strip(), (c.query.get("action") or "").strip(),
+            (c.query.get("entity") or "").strip())
+
+
+def activity_table(rows, empty="هنوز فعالیتی ثبت نشده است."):
+    out = []
+    for r in rows:
+        out.append(dict(
+            when="<b>%s</b><br><span class=\"mut\">%s</span>" % (esc(r["jdate"]), esc(r["jtime"])),
+            who="<b>%s</b><br><span class=\"mut\">%s</span>" % (
+                esc(r["full_name"] or r["username"] or "—"), esc(r["username"] or "")),
+            action="<b>%s</b><br><span class=\"mut\">%s</span>" % (esc(r["action"]), esc(r["entity"] or "")),
+            detail=esc(r["summary"] or "—") + (
+                ('<br><span class="mut">' + esc(r["result"]) + '</span>') if r["result"] else ""),
+            rid=esc(r["entity_id"] or "—")))
+    return rows_to_table(out, [("when", "تاریخ و ساعت", "", True), ("who", "کاربر", "", True),
+                               ("action", "کار", "", True), ("detail", "شرح", "", True),
+                               ("rid", "شناسه")], empty=empty)
+
+
+def can_activity(u):
+    """تاریخچه فعالیت‌ها: مدیر و ناظر."""
+    return bool(u) and u["role"] in ("admin", "observer")
+
+
+def h_activity(c):
+    """صفحه «تاریخچه فعالیت‌ها»."""
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    if not can_activity(u):
+        return ("html", layout(u, "دسترسی ندارید",
+                              '<div class="err">تاریخچه فعالیت‌ها فقط برای مدیر سیستم و ناظر است.</div>'
+                              '<p class="mut"><a href="/">بازگشت به داشبورد</a></p>'))
+    fr, to, qtxt, uid, action, entity = activity_filters(c)
+    rows = activity_rows(int(uid) if uid.isdigit() else None, action, entity, fr, to, qtxt)
+    users_opts = "".join('<option value="%s" %s>%s</option>' % (
+        r["id"], "selected" if uid == str(r["id"]) else "", esc(r["full_name"] or r["username"]))
+        for r in q("SELECT id, username, full_name FROM users ORDER BY full_name"))
+    acts = "".join('<option value="%s" %s>%s</option>' % (esc(a), "selected" if action == a else "", esc(a))
+                   for a in [r["action"] for r in q(
+                       "SELECT DISTINCT action FROM activity_log ORDER BY action")])
+    ents = "".join('<option value="%s" %s>%s</option>' % (esc(a), "selected" if entity == a else "", esc(a))
+                   for a in [r["entity"] for r in q(
+                       "SELECT DISTINCT entity FROM activity_log WHERE entity<>'' ORDER BY entity")])
+    body = ('<h1>تاریخچه فعالیت‌ها</h1>'
+            '<p class="mut">هر ثبت، ویرایش، حذف، ورود و خروج با نام کاربر و ساعت دقیق اینجا ثبت می‌شود؛ '
+            'پس معلوم است کدام تانکر را چه کسی و کِی حذف یا تغییر داده. حداکثر ۳۰۰ ردیف آخر نمایش داده می‌شود.</p>'
+            '<div class="card"><form method="get" action="/activity">'
+            '<div class="form-grid">'
+            '<div class="f"><label>کاربر</label><select name="user"><option value="">همه کاربران</option>'
+            + users_opts + '</select></div>'
+            '<div class="f"><label>نوع کار</label><select name="action"><option value="">همه کارها</option>'
+            + acts + '</select></div>'
+            '<div class="f"><label>بخش</label><select name="entity"><option value="">همه بخش‌ها</option>'
+            + ents + '</select></div>'
+            '<div class="f"><label>از تاریخ</label><input type="text" name="from" value="'
+            + esc(fr) + '" placeholder="1405/09/01"></div>'
+            '<div class="f"><label>تا تاریخ</label><input type="text" name="to" value="'
+            + esc(to) + '" placeholder="1405/09/30"></div>'
+            '<div class="f"><label>جستجو</label><input type="text" name="q" value="'
+            + esc(qtxt) + '" placeholder="پلاک، شماره فاکتور، نام کاربر…"></div>'
+            '</div><div class="actions"><button class="btn">نمایش</button>'
+            '<a class="btn gray" href="/activity">پاک کردن فیلترها</a>'
+            '<a class="btn gray" href="/activity?from=&amp;to=&amp;all=1">همه فعالیت‌ها</a></div></form></div>'
+            + activity_table(rows))
+    return ("html", layout(u, "تاریخچه فعالیت‌ها", body, "/activity"))
+
+
+def item_activity_card(item_id):
+    """کارت «تاریخچه این تانکر» برای صفحه تانکر."""
+    rows = q("""SELECT * FROM activity_log WHERE entity='تانکر'
+                AND (',' || entity_id || ',') LIKE ? ORDER BY id DESC LIMIT 40""",
+             ("%," + str(item_id) + ",%",))
+    if not rows:
+        return ""
+    return ('<div class="card"><h2>تاریخچه این تانکر</h2>'
+            '<p class="mut">چه کسی و کِی این تانکر را ثبت، ویرایش یا حذف کرده است.</p>'
+            + activity_table(rows, empty="") + '</div>')
+
+
 def layout(user, title, body, active=None, msg=None, err=None, p=False, crumbs=None):
     if user:
         links = "".join(
@@ -1152,15 +1548,18 @@ def layout(user, title, body, active=None, msg=None, err=None, p=False, crumbs=N
         _av = avatar_url(user["id"])
         bar = ('<header><div class="brand">' + root_logo()
                + '<span class="bname">' + esc(app_name()) + '</span></div>'
-               '<nav>' + links + '</nav><div class="who">'
-               + ('<img class="avt" src="%s" alt="عکس کاربر">' % _av if _av else '')
-               + online_pill(user)
-               + '<a class="nm" href="/profile" title="پروفایل و عکس من"><b>' + _nm + '</b><span>'
-               + esc(ROLE_LABEL.get(user["role"], user["role"])) + '</span></a>'
-               '<a class="out" href="/logout">خروج</a></div></header>')
+               '<nav>' + links + '</nav></header>')
+        # نوار کاربر: پایین سمت چپ صفحه، ثابت — تا با تغییر اندازه صفحه جابه‌جا نشود
+        dock = ('<div class="userdock">'
+                + ('<img class="avt" src="%s" alt="عکس کاربر">' % _av if _av else '')
+                + online_pill(user)
+                + '<a class="nm" href="/profile" title="پروفایل و عکس من"><b>' + _nm + '</b><span>'
+                + esc(ROLE_LABEL.get(user["role"], user["role"])) + '</span></a>'
+                '<a class="out" href="/logout">خروج</a></div>')
     else:
         bar = ('<header><div class="brand">' + root_logo()
                + '<span class="bname">' + esc(app_name()) + '</span></div></header>')
+        dock = '' 
     if crumbs:
         parts = []
         for i, (label, url) in enumerate(crumbs):
@@ -1188,6 +1587,7 @@ def layout(user, title, body, active=None, msg=None, err=None, p=False, crumbs=N
                 % (esc(st.get("company_name", "")), esc(st.get("company_phone", "")),
                    esc(st.get("company_address", "")), esc(title), esc(J.fmt(J.today_j()))))
         bar = ''
+        dock = ''
         body = head + body
         msgs = ('<div class="noprint" style="text-align:left;margin-bottom:8px">'
                 '<button class="btn" onclick="window.print()">چاپ / ذخیره PDF</button></div>')
@@ -1204,9 +1604,9 @@ def layout(user, title, body, active=None, msg=None, err=None, p=False, crumbs=N
     script = "" if p else "<script>" + APP_JS + ONLINE_JS + "</script>"
     page = ('<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            "<title>%s</title><style>%s%s</style></head><body class=\"%s\">%s<main>%s%s%s</main></body></html>"
+            "<title>%s</title><style>%s%s</style></head><body class=\"%s\">%s<main>%s%s%s</main>%s</body></html>"
             % (esc(title), CSS + ("" if p else root_watermark_css()), PRINT_REPORT_CSS if p else "",
-               "printing" if p else "", bar, msgs, body, tail))
+               "printing" if p else "", bar, msgs, body, tail, dock))
     return page.replace("</body></html>", script + "</body></html>")
 
 
@@ -1287,9 +1687,10 @@ CALC_TYPES = {"by_cost": "به اساس هزینه", "per_ton": "فی تن",
 
 # ─────────────────────────── هسته HTTP ───────────────────────────
 class Ctx:
-    def __init__(self, method, path, query, form, user, params=()):
+    def __init__(self, method, path, query, form, user, params=(), ip=""):
         self.method, self.path, self.query, self.form = method, path, query, form
         self.user, self.params = user, params
+        self.ip = ip or ""
         self.flash = ""
 
     def g(self, k, default=""):
@@ -1368,6 +1769,9 @@ def h_login(c):
 
 
 def h_logout(c):
+    if c.user:
+        log_activity(c.user, "خروج از سیستم", "کاربر", c.user["id"],
+                     c.user["full_name"] or c.user["username"], "", "/logout", c.ip or "")
     return ("redirect", "/login", [("Set-Cookie", "sid=; Path=/; Max-Age=0")])
 
 
@@ -3460,8 +3864,9 @@ def h_item_view(c, iid):
                  % (back, it["id"], it["id"], ACT, ACT, ACT))
     else:
         tools = '<div class="actions">%s</div>' % back
-    body = ('<h1>تانکر %s</h1>%s%s%s%s'
-            % (esc(it["waybill_no"] or it["id"]), info, kpis, tools, tbl))
+    body = ('<h1>تانکر %s</h1>%s%s%s%s%s'
+            % (esc(it["waybill_no"] or it["id"]), info, kpis, tools, tbl,
+               item_activity_card(it["id"])))
     return ("html", layout(u, "تانکر", body, "/items", c.query.get("msg"), crumbs=crumbs))
 
 
@@ -6767,7 +7172,7 @@ ROUTES = [
     ("GET", r"^/items/(\d+)/producer/zero$", h_producer_zero),
     ("GET", r"^/items/(\d+)/producer/copy$", h_producer_copy),
     ("GET", r"^/invoices/(\d+)/print$", h_invoice_print),
-    ("GET", r"^/settings$", h_settings), ("POST", r"^/settings/save$", h_settings_save),
+    ("GET", r"^/activity$", h_activity),     ("GET", r"^/settings$", h_settings), ("POST", r"^/settings/save$", h_settings_save),
     ("GET", r"^/settings/backup\.db$", h_backup_download),
     ("GET", r"^/items/template\.csv$", h_template),
     ("POST", r"^/items/bulk$", h_items_bulk),
@@ -6880,9 +7285,17 @@ class App(BaseHTTPRequestHandler):
             mt = re.match(rx, path)
             if not mt:
                 continue
-            ctx = Ctx(method, path, query, form, user, mt.groups())
+            _ip = (self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+                   or self.client_address[0])
+            ctx = Ctx(method, path, query, form, user, mt.groups(), _ip)
             try:
                 res = fn(ctx, *mt.groups())
+                # ثبت در تاریخچه فعالیت‌ها (فقط کارهای انجام‌شده)
+                try:
+                    log_request(user, method, path, form, res, _ip)
+                except Exception:
+                    import traceback as _tb
+                    _tb.print_exc()
                 # خروجی اکسل گزارش‌ها: هر گزارش + ?xlsx=1
                 if (method == "GET" and query.get("xlsx") and path.startswith("/reports")
                         and res and res[0] == "html"):
