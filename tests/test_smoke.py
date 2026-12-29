@@ -684,6 +684,54 @@ def main():
     check("ورود هزینه از فرم تانکرها برداشته شد",
           "costs/import" not in _insp.getsource(server.h_items))
 
+    # ---- بخش ۲۱: ترانزیت = پلاک، وزن‌ها در فایل، و اکسل کامل فاکتور ----
+    import io as _io
+    import openpyxl as _oxl
+    check("ستون‌های اضافی فایل هزینه = وزن بارنامه و وزن محصولی",
+          server.COST_EXTRA_COLS == ["وزن_بارنامه", "وزن_محصولی"])
+    check("ترانزیت همان پلاک است",
+          server.item_transit({"plate": "AMB-9", "inquiry_no": "TR-1"}) == "AMB-9")
+    check("اگر پلاک نبود، شماره استعلام جای ترانزیت می‌نشیند",
+          server.item_transit({"plate": "", "inquiry_no": "TR-1"}) == "TR-1")
+    ex("INSERT INTO invoices(number,date,created_by) VALUES('TEST-21','1405/03/12',1)")
+    _inv21 = q("SELECT id FROM invoices WHERE number='TEST-21'", one=True)["id"]
+    ex("""INSERT INTO items(invoice_id,date,inquiry_no,waybill_no,plate,waybill_weight,product_weight,
+             cargo_is_customer,charge_on_waybill,created_by)
+          VALUES(?,?,?,?,?,?,?,1,0,1)""",
+       (_inv21, "1405/03/12", "", "777002", "AMB-21", 20000, 20000))
+    _i21 = q("SELECT id FROM items WHERE waybill_no='777002'", one=True)["id"]
+    _inv21r = q("SELECT * FROM invoices WHERE id=?", (_inv21,), one=True)
+    _wb21 = _oxl.load_workbook(_io.BytesIO(server.inv_costs_export(_inv21r)))
+    _ws21 = _wb21.active
+    _hdr21 = [c.value for c in _ws21[1]]
+    check("فایل هزینه ستون پلاک جدا ندارد و ترانزیت دارد",
+          "پلاک" not in _hdr21 and _hdr21[:5] == ["تاریخ", "شماره_بارنامه", "ترانزیت",
+                                                  "وزن_بارنامه", "وزن_محصولی"], _hdr21[:6])
+    check("در فایل هزینه، مقدار ترانزیت همان پلاک تانکر است",
+          _ws21.cell(row=2, column=3).value == "AMB-21")
+    check("وزن‌ها در فایل هزینه پر شده‌اند",
+          float(_ws21.cell(row=2, column=4).value or 0) == 20000
+          and float(_ws21.cell(row=2, column=5).value or 0) == 20000)
+    _wbx21 = _oxl.load_workbook(_io.BytesIO(server.invoice_xlsx(_inv21)))
+    check("اکسل کامل فاکتور با شیت تانکرها باز می‌شود",
+          _wbx21.sheetnames[0] == "تانکرها و هزینه‌ها", _wbx21.sheetnames)
+    _wsx = _wbx21[_wbx21.sheetnames[0]]
+    _hdrx = [c.value for c in _wsx[1]]
+    check("شیت تانکرها همه تانکرها را دارد (نه فقط جمع فاکتور)",
+          _wsx.max_row == 2 and _hdrx and "شماره_بارنامه" in _hdrx and _wsx.cell(row=2, column=2).value == "777002",
+          (_wsx.max_row, _hdrx[:4]))
+    check("شیت تانکرها ستون هزینه‌ها را دارد و ستون پلاک جدا ندارد",
+          len(_hdrx) > 20 and "پلاک" not in _hdrx and "ترانزیت" in _hdrx, len(_hdrx))
+    check("شیت خلاصه و مصارف متفرقه هنوز در فایل هست",
+          "خلاصه" in _wbx21.sheetnames)
+    ex("DELETE FROM item_costs WHERE item_id=?", (_i21,))
+    ex("DELETE FROM item_field_values WHERE item_id=?", (_i21,))
+    ex("DELETE FROM items WHERE id=?", (_i21,))
+    ex("DELETE FROM invoices WHERE id=?", (_inv21,))
+    check("فاکتور آزمایشی بخش ۲۱ پاک شد",
+          q("SELECT id FROM items WHERE waybill_no='777002'", one=True) is None
+          and q("SELECT id FROM invoices WHERE number='TEST-21'", one=True) is None)
+
     print()
     if fails:
         print("ناموفق: %d تست" % len(fails))

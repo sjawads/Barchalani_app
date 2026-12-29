@@ -2716,7 +2716,7 @@ def h_invoices(c):
 
 # ---------------- ورود/خروجی اکسل داخل فاکتور ----------------
 def invoice_xlsx(iid):
-    """اکسل این فاکتور: خلاصه + تانکرها (همه مشخصات و هزینه‌ها)."""
+    """اکسل این فاکتور: تانکرها و هزینه‌های هر تانکر (شیت اول) + خلاصه + مصارف متفرقه."""
     inv = q("SELECT * FROM invoices WHERE id=?", (int(iid),), one=True)
     if not inv:
         return None
@@ -2724,8 +2724,15 @@ def invoice_xlsx(iid):
                               "ORDER BY date, id", (inv["id"],))]
     cols, rows = items_table_data(ids)
     wb = Workbook()
-    ws = wb.active
-    ws.title = "خلاصه"
+    # شیت اول = تانکرها و هزینه‌های هر تانکر (تا با باز کردن فایل، همین دیده شود)
+    ws_items = wb.active
+    ws_items.title = "تانکرها و هزینه‌ها"
+    if ids:
+        write_sheet(ws_items, cols, rows)
+    else:
+        ws_items.sheet_view.rightToLeft = True
+        ws_items.append(["این فاکتور تانکر ندارد."])
+    ws = wb.create_sheet("خلاصه")
     ws.sheet_view.rightToLeft = True
     con = q("SELECT * FROM contracts WHERE id=?", (inv["contract_id"],), one=True) if inv["contract_id"] else None
     info = [("شماره فاکتور", inv["number"]), ("تاریخ", inv["date"]),
@@ -2747,8 +2754,6 @@ def invoice_xlsx(iid):
         ws.append([k, v])
     ws.column_dimensions["A"].width = 28
     ws.column_dimensions["B"].width = 42
-    if ids:
-        write_sheet(wb.create_sheet("تانکرها"), cols, rows)
     exp = q("SELECT ie.*, ct.name FROM invoice_expenses ie LEFT JOIN cost_types ct ON ct.id=ie.cost_type_id "
             "WHERE ie.invoice_id=? ORDER BY ie.id", (inv["id"],))
     if exp:
@@ -3166,7 +3171,7 @@ def h_invoice_view(c, iid):
                 '<a class="btn gray" href="/items/new?invoice_id=%d">افزودن تانکر به این فاکتور</a>'
                 '<a class="btn gray" href="/invoices/%d/import">ورود گروهی از اکسل (داخل این فاکتور)</a>'
                 '<a class="btn gray" href="/invoices/%d/costs">ورود گروهی هزینه‌ها (اکسل)</a>'
-                '<a class="btn gray" href="/invoices/%d/xlsx">ذخیره اکسل این فاکتور</a>'
+                '<a class="btn gray" href="/invoices/%d/xlsx">ذخیره اکسل این فاکتور (تانکرها و هزینه‌ها)</a>'
                 '<a class="btn gray" href="/invoices/edit/%d">ویرایش فاکتور</a>'
                 '<a class="btn gray" href="/journal/new?invoice_id=%d">ثبت دریافتی برای این فاکتور</a>'
                 '<form method="post" action="/invoices/%s" style="display:inline" %s>'
@@ -6645,6 +6650,24 @@ def h_costs_template(c):
 
 
 COST_KEY_COLS = ["تاریخ", "شماره_بارنامه", "ترانزیت"]
+# ستون‌های اطلاعاتی که همراه فایل می‌آیند و اگر عوض شوند روی تانکر اعمال می‌شوند
+COST_EXTRA_COLS = ["وزن_بارنامه", "وزن_محصولی"]
+
+
+def item_transit(it):
+    """شماره ترانزیت تانکر — در این سیستم همان پلاک (پلیت موتر) است؛ اگر نبود، شماره استعلام."""
+    return (it["plate"] or "") if ("plate" in it.keys() and it["plate"]) else ((it["inquiry_no"] or "")
+                                                                              if "inquiry_no" in it.keys() else "")
+
+
+def item_transit(it):
+    """شماره ترانزیت تانکر — در این سیستم همان پلاک (پلیت موتر) است؛ اگر نبود شماره استعلام."""
+    keys = it.keys() if hasattr(it, "keys") else {}
+    if "plate" in keys and it["plate"]:
+        return it["plate"]
+    if "inquiry_no" in keys and it["inquiry_no"]:
+        return it["inquiry_no"]
+    return ""
 
 
 def inv_costs_export(inv):
@@ -6652,13 +6675,14 @@ def inv_costs_export(inv):
     ids = [r["id"] for r in q("SELECT id FROM items WHERE invoice_id=? AND COALESCE(deleted_at,'')='' "
                               "ORDER BY date, id", (inv["id"],))]
     cols = cost_columns()
-    header = COST_KEY_COLS + ["پلاک"] + [n for n, _, _ in cols]
+    header = COST_KEY_COLS + list(COST_EXTRA_COLS) + [n for n, _, _ in cols]
     rows = []
     for iid in ids:
         it = q("SELECT * FROM items WHERE id=?", (iid,), one=True)
         cells = q("SELECT * FROM item_costs WHERE item_id=?", (iid,))
         by = {(c["cost_type_id"], c["side"]): c for c in cells}
-        row = [it["date"] or "", it["waybill_no"] or "", it["inquiry_no"] or "", it["plate"] or ""]
+        row = [it["date"] or "", it["waybill_no"] or "", item_transit(it),
+               float(it["waybill_weight"] or 0), float(it["product_weight"] or 0)]
         for _n, ct, side in cols:
             c = by.get((ct["id"], side))
             if not c:
@@ -6670,7 +6694,7 @@ def inv_costs_export(inv):
             else:
                 row.append(float(c["amount_afn"] or 0))
         rows.append(row)
-    widths = [13, 15, 14, 13] + [max(12, min(26, len(n) + 4)) for n, _, _ in cols]
+    widths = [13, 15, 14, 14, 14] + [max(12, min(26, len(n) + 4)) for n, _, _ in cols]
     wb = Workbook()
     ws = wb.active
     ws.title = ("هزینه‌های " + str(inv["number"]))[:30]
@@ -6703,7 +6727,7 @@ def h_invoice_costs(c, iid):
     items = q("SELECT * FROM items WHERE invoice_id=? AND COALESCE(deleted_at,'')='' ORDER BY date, id",
               (inv["id"],))
     key_rows = [dict(d=esc(it["date"] or ""), wb=esc(it["waybill_no"] or "—"),
-                     tr=esc(it["inquiry_no"] or "—"), p=esc(it["plate"] or "—"))
+                     tr=esc(item_transit(it) or "—"))
                 for it in items]
     locked = "" if not inv["closed"] else (
         '<div class="err">این فاکتور بسته است؛ برای تغییر هزینه‌ها اول آن را باز کنید.</div>')
@@ -6726,16 +6750,18 @@ def h_invoice_costs(c, iid):
             'هر تانکر با <b>تاریخ + شماره بارنامه + شماره ترانزیت</b> شناخته می‌شود — اگر این سه با هم '
             'هم‌خوانی نداشته باشند یا در این فاکتور نباشند، آن سطر <b>رد می‌شود</b> (شماره بارنامه تنها کافی نیست). '
             'خانه خالی یعنی «این هزینه را دست نزن». هزینه‌هایی که وارد می‌کنید «دستی» ثبت می‌شوند و بازمحاسبه '
-            'بعدی آن‌ها را تغییر نمی‌دهد.</p>'
+            'بعدی آن‌ها را تغییر نمی‌دهد. ستون «ترانزیت» همان <b>پلاک</b> تانکر است — ستون جداگانه‌ای برای پلاک '
+            'وجود ندارد. ستون‌های <b>وزن_بارنامه</b> و <b>وزن_محصولی</b> هم اگر عوض شوند، روی خود تانکر اصلاح '
+            'می‌شوند.</p>'
             '<div class="actions">'
             '<a class="btn" href="/invoices/%d/costs.xlsx">دانلود اکسل هزینه‌های این فاکتور</a>'
-            '<a class="btn gray" href="/invoices/%d/xlsx">اکسل کامل فاکتور</a>'
+            '<a class="btn gray" href="/invoices/%d/xlsx">اکسل کامل فاکتور (تانکرها و هزینه‌ها)</a>'
             '<a class="btn gray" href="/invoices/%d">بازگشت به فاکتور</a></div></div>'
             '<div class="card"><h2>کلیدهای تانکرهای این فاکتور (%d تانکر)</h2>'
             '<p class="mut">این‌ها همان مقدارهایی هستند که باید در سه ستون اول فایل باشند.</p>'
             % (inv["id"], inv["id"], inv["id"], len(items))
-            + rows_to_table(key_rows, [("d", "تاریخ"), ("wb", "شماره بارنامه"), ("tr", "شماره ترانزیت"),
-                                       ("p", "پلاک")], empty="این فاکتور تانکر ندارد.")
+            + rows_to_table(key_rows, [("d", "تاریخ"), ("wb", "شماره بارنامه"),
+                                       ("tr", "ترانزیت (پلاک)")], empty="این فاکتور تانکر ندارد.")
             + '</div>'
             '<div class="card"><h2>بارگذاری فایل اصلاح‌شده</h2>' + (form_upload or '<p class="mut">—</p>')
             + '</div>')
@@ -6781,9 +6807,12 @@ def match_invoice_item(inv_id, date_val, waybill, transit):
     d = _key_date(date_val)
     wb = _key_text(waybill)
     tr = _key_text(transit)
-    hits = [r for r in rows
-            if _key_date(r["date"]) == d and _key_text(r["waybill_no"]) == wb
-            and _key_text(r["inquiry_no"]) == tr]
+    hits = []
+    for r in rows:
+        if _key_date(r["date"]) != d or _key_text(r["waybill_no"]) != wb:
+            continue
+        if tr in (_key_text(r["plate"]), _key_text(r["inquiry_no"])):
+            hits.append(r)
     return hits
 
 
@@ -6812,8 +6841,12 @@ def h_invoice_costs_import(c, iid):
 
     header = [_key_text(h) for h in rows[0]]
     # نام‌های جایگزین برای کلیدها
-    aliases = {"تاریخ": ("تاریخ",), "شماره_بارنامه": ("شماره_بارنامه", "شمارهبارنامه", "بارنامه"),
-               "ترانزیت": ("ترانزیت", "شماره_ترانزیت", "شمارهاستعلام", "استعلام")}
+    aliases = {"تاریخ": ("تاریخ",),
+               "شماره_بارنامه": ("شماره_بارنامه", "شماره‌بارنامه", "شماره بارنامه", "بارنامه"),
+               "ترانزیت": ("ترانزیت", "شماره_ترانزیت", "شماره ترانزیت", "پلاک", "پلیت",
+                           "شماره_استعلام", "استعلام"),
+               "وزن_بارنامه": ("وزن_بارنامه", "وزن بارنامه", "وزنبارنامه"),
+               "وزن_محصولی": ("وزن_محصولی", "وزن محصولی", "وزنمحصولی")}
     pos = {}
     for key, names in aliases.items():
         for i, h in enumerate(header):
@@ -6821,6 +6854,7 @@ def h_invoice_costs_import(c, iid):
                 pos[key] = i
                 break
     missing = [k for k in COST_KEY_COLS if k not in pos]
+    wpos = {k: pos[k] for k in COST_EXTRA_COLS if k in pos}
     if missing:
         return msg_ok(c, back, "ستون‌های کلیدی در سطر اول پیدا نشد: %s. از فایل اکسل خود فاکتور استفاده کنید."
                       % "، ".join(missing))
@@ -6829,7 +6863,7 @@ def h_invoice_costs_import(c, iid):
     if not plan:
         return msg_ok(c, back, "هیچ ستون هزینه‌ای در سطر اول شناخته نشد.")
 
-    n_ok = n_cells = 0
+    n_ok = n_cells = n_weight = 0
     bad = []
     for li, row in enumerate(rows[1:], start=2):
         if not row or not any(str(x).strip() for x in row):
@@ -6851,6 +6885,27 @@ def h_invoice_costs_import(c, iid):
             continue
         item = hits[0]
         n_ok += 1
+        # وزن‌های بارنامه/محصولی (اگر در فایل باشند و عوض شده باشند)
+        for wcol, wkey in (("وزن_بارنامه", "waybill_weight"), ("وزن_محصولی", "product_weight")):
+            if wcol not in wpos:
+                continue
+            wi = wpos[wcol]
+            if wi >= len(row):
+                continue
+            wval = db_text_number(row[wi])
+            if wval == "":
+                continue
+            try:
+                wnum = float(wval)
+            except ValueError:
+                bad.append("سطر %d: وزن «%s» عدد نیست" % (li, row[wi]))
+                continue
+            if abs(float(item[wkey] or 0) - wnum) < 0.0001:
+                continue
+            ex("UPDATE items SET %s=? WHERE id=?" % wkey, (wnum, item["id"]))
+            item = dict(item)
+            item[wkey] = wnum
+            n_weight += 1
         for idx, ct, side in plan:
             if idx >= len(row):
                 continue
@@ -6885,6 +6940,8 @@ def h_invoice_costs_import(c, iid):
             n_cells += 1
     calc.recalc_invoice(inv["id"])
     msg = "%d تانکر بررسی شد و %d خانه هزینه در فاکتور %s تغییر کرد." % (n_ok, n_cells, inv["number"])
+    if n_weight:
+        msg += " وزن %d تانکر هم اصلاح شد." % n_weight
     if bad:
         msg += " %d سطر رد شد: %s" % (len(bad), "؛ ".join(bad[:4]) + (" …" if len(bad) > 4 else ""))
     return msg_ok(c, back, msg)
