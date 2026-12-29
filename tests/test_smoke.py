@@ -583,6 +583,50 @@ def main():
     check("پاپ‌آپ آنلاین‌ها به سمت بالا باز می‌شود",
           ".userdock .onl-pop{position:absolute;bottom:calc(100% + 10px)" in server.CSS)
 
+    # ---- بخش ۱۹: مدت نگهداری و پاک‌سازی تاریخچه + بستن پاپ‌آپ با کلیک بیرون ----
+    check("گزینه‌های مدت نگهداری تاریخچه کامل‌اند",
+          [m for m, _ in server.ACTIVITY_KEEP_OPTIONS] == [0, 1, 3, 6, 12])
+    check("مرز پاک‌سازی برای هر مدت درست حساب می‌شود",
+          server.activity_cutoff(0) == "" and server.jalali_minus_months(12) < server.jalali_minus_months(1))
+    _jy, _jm, _jd = J.today_j()
+    _back12 = server.jalali_minus_months(12)
+    check("۱۲ ماه عقب رفتن، سال را یکی کم می‌کند",
+          int(_back12.split("/")[0]) == _jy - 1 and "%02d" % _jm == _back12.split("/")[1], _back12)
+    # تنظیم مدت نگهداری
+    server.set_setting("activity_keep", "6")
+    check("مدت نگهداری از تنظیمات خوانده می‌شود", server.activity_keep_months() == 6)
+    server.set_setting("activity_keep", "0")
+    check("«نگه‌داشتن همه» پاک‌سازی خودکار را خاموش می‌کند",
+          server.activity_keep_months() == 0 and server.auto_purge_activity() == 0)
+    # ردیف قدیمی و تازه، سپس پاک‌سازی قدیمی‌تر از ۱ ماه
+    ex("""INSERT INTO activity_log(ts,jdate,jtime,user_id,username,full_name,role,action,entity,
+             entity_id,summary,result,path,ip)
+          VALUES('2023-01-01 08:00:00','1402/01/05','08:00',?,'admin','مدیر','admin','تست کهنه',
+                 'تانکر','0','تست کهنه','','/x','')""", (_uid,))
+    server.log_activity({"id": _uid, "username": "admin", "full_name": "مدیر", "role": "admin"},
+                        "تست نو", "تانکر", "0", "تست نو", "", "/x", "")
+    _n = server.purge_activity(1)
+    check("پاک‌سازی، فقط ردیف‌های قدیمی‌تر از مدت را حذف می‌کند",
+          q("SELECT id FROM activity_log WHERE action='تست کهنه'", one=True) is None
+          and q("SELECT id FROM activity_log WHERE action='تست نو'", one=True) is not None, _n)
+    check("آخرین پاک‌سازی در تنظیمات ثبت می‌شود",
+          bool(server.settings_dict().get("activity_last_purge"))
+          and bool(server.settings_dict().get("activity_last_cutoff")))
+    ex("DELETE FROM activity_log WHERE action='تست نو'")
+    class _GA:
+        query = {}
+        user = q("SELECT * FROM users WHERE username='admin'", one=True)
+
+        def g(self, k, d=""):
+            return d
+
+    _act_html = server.h_activity(_GA())[1]
+    check("کارت پاک کردن تاریخچه در صفحه هست",
+          "پاک کردن تاریخچه" in _act_html and 'value="all"' in _act_html
+          and 'action="/activity/purge"' in _act_html)
+    check("بستن پاپ‌آپ آنلاین‌ها با کلیک بیرون کادر",
+          "box.contains(e.target)" in server.ONLINE_JS and "Escape" in server.ONLINE_JS)
+
     print()
     if fails:
         print("ناموفق: %d تست" % len(fails))

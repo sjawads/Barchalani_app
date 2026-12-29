@@ -1168,6 +1168,13 @@ ONLINE_JS = """
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) refresh();
   });
+  // کلیک بیرون کادر = بسته شدن؛ Esc هم می‌بندد
+  document.addEventListener('click', function (e) {
+    if (box.open && !box.contains(e.target)) box.open = false;
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && box.open) box.open = false;
+  });
 })();
 """
 
@@ -1411,6 +1418,68 @@ def log_request(user, method, path, form, res, ip=""):
     log_activity(user, action, entity, ",".join(str(i) for i in ids[:20]), summary, msg, path, ip)
 
 
+# مدت نگهداری تاریخچه (ماه) — 0 یعنی هیچ‌وقت پاک نشود
+ACTIVITY_KEEP_OPTIONS = [(0, "نگه‌داشتن همه (بدون پاک‌سازی خودکار)"),
+                         (1, "۱ ماه"), (3, "۳ ماه"), (6, "۶ ماه"), (12, "۱ سال")]
+
+
+def activity_keep_months():
+    """مدت نگهداری تنظیم‌شده برای تاریخچه فعالیت‌ها (ماه؛ 0 = همیشه)."""
+    try:
+        v = int(float(settings_dict().get("activity_keep", "0") or 0))
+    except (TypeError, ValueError):
+        return 0
+    return v if v in (0, 1, 3, 6, 12) else 0
+
+
+def jalali_minus_months(months):
+    """تاریخ شمسی «n ماه پیش» به شکل 1405/09/07 (برای مقایسه رشته‌ای)."""
+    jy, jm, jd = J.today_j()
+    total = (jy * 12 + (jm - 1)) - int(months)
+    ny, nm = divmod(total, 12)
+    nm += 1
+    nd = min(jd, J.month_len(ny, nm))
+    return "%04d/%02d/%02d" % (ny, nm, nd)
+
+
+def activity_cutoff(months):
+    """مرز پاک‌سازی: ردیف‌های قدیمی‌تر از این تاریخ حذف می‌شوند ('' = پاک نکن)."""
+    if not months:
+        return ""
+    return jalali_minus_months(months)
+
+
+def purge_activity(months=None, everything=False):
+    """پاک کردن تاریخچه: همه، یا ردیف‌های قدیمی‌تر از n ماه. تعداد حذف‌شده را برمی‌گرداند."""
+    if everything:
+        n = q("SELECT COUNT(*) c FROM activity_log", one=True)["c"]
+        ex("DELETE FROM activity_log")
+        cutoff = "همه"
+    else:
+        cutoff = activity_cutoff(months if months is not None else activity_keep_months())
+        if not cutoff:
+            return 0
+        n = q("SELECT COUNT(*) c FROM activity_log WHERE substr(jdate,1,10) < ?", (cutoff,), one=True)["c"]
+        ex("DELETE FROM activity_log WHERE substr(jdate,1,10) < ?", (cutoff,))
+    set_setting("activity_last_purge", J.fmt(J.today_j()))
+    set_setting("activity_last_cutoff", cutoff)
+    set_setting("activity_last_purge_count", str(n))
+    return n
+
+
+def auto_purge_activity(force=False):
+    """پاک‌سازی خودکار تاریخچه بر اساس تنظیمات — حداکثر یک بار در روز."""
+    months = activity_keep_months()
+    if not months:
+        return 0
+    today = J.fmt(J.today_j())
+    if not force and (settings_dict().get("activity_auto_date") or "") == today:
+        return 0
+    n = purge_activity(months)
+    set_setting("activity_auto_date", today)
+    return n
+
+
 def activity_rows(user_id=None, action="", entity="", fr="", to="", qtxt="", limit=300):
     """ردیف‌های تاریخچه با فیلتر کاربر/نوع کار/رکورد/بازه تاریخ شمسی/جستجو."""
     sql = "SELECT * FROM activity_log WHERE 1=1"
@@ -1492,8 +1561,47 @@ def h_activity(c):
         return ("html", layout(u, "دسترسی ندارید",
                               '<div class="err">تاریخچه فعالیت‌ها فقط برای مدیر سیستم و ناظر است.</div>'
                               '<p class="mut"><a href="/">بازگشت به داشبورد</a></p>'))
+    try:
+        auto_purge_activity()          # پاک‌سازی خودکار بر اساس مدت نگهداری تنظیم‌شده
+    except Exception:
+        pass
     fr, to, qtxt, uid, action, entity = activity_filters(c)
     rows = activity_rows(int(uid) if uid.isdigit() else None, action, entity, fr, to, qtxt)
+    st = settings_dict()
+    keep = activity_keep_months()
+    keep_label = dict(ACTIVITY_KEEP_OPTIONS).get(keep, "—")
+    last_purge = (st.get("activity_last_purge") or "").strip()
+    last_count = (st.get("activity_last_purge_count") or "").strip()
+    purge_note = ('نگهداری فعلی: <b>%s</b>' % keep_label)
+    last_cutoff = (st.get("activity_last_cutoff") or "").strip()
+    if last_purge:
+        purge_note += ' | آخرین پاک‌سازی: <b>%s</b>' % esc(last_purge)
+        if last_cutoff and last_cutoff != "همه":
+            purge_note += ' (قدیمی‌تر از %s)' % esc(last_cutoff)
+        if last_count:
+            purge_note += ' — %s ردیف' % esc(last_count)
+    if u["role"] == "admin":
+        keep_opts = "".join(
+            '<option value="%s">قدیمی‌تر از %s</option>' % (m, esc(lbl))
+            for m, lbl in ACTIVITY_KEEP_OPTIONS if m)
+        purge_box = ('<div class="card"><h2>پاک کردن تاریخچه</h2>'
+                     '<p class="mut">' + purge_note + '</p>'
+                     '<form method="post" action="/activity/purge" class="actions" '
+                     'onsubmit="return confirm(\'ردیف‌های انتخاب‌شده از تاریخچه پاک می‌شوند و برگشت‌پذیر '
+                     'نیستند. مطمئن هستید؟\')">'
+                     '<div class="f" style="max-width:280px;margin:0"><label>چه چیزی پاک شود؟</label>'
+                     '<select name="scope"><option value="">— انتخاب کنید —</option>'
+                     + keep_opts +
+                     '<option value="all">همه تاریخچه (بدون استثنا)</option></select></div>'
+                     '<button class="btn red">پاک کردن</button>'
+                     '<a class="btn gray" href="/settings">تغییر مدت نگهداری</a></form>'
+                     '<p class="mut">پاک‌سازی خودکار: اگر در تنظیمات «مدت نگهداری تاریخچه» را ۱، ۳، ۶ یا ۱۲ ماه '
+                     'بگذارید، ردیف‌های قدیمی‌تر روزی یک بار خودکار پاک می‌شوند (گزینه «نگه‌داشتن همه» این کار را '
+                     'خاموش می‌کند).</p></div>')
+    else:
+        purge_box = ('<p class="mut">نگهداری تاریخچه: <b>%s</b>%s</p>'
+                     % (keep_label, (' — آخرین پاک‌سازی: <b>%s</b>' % esc(last_purge)) if last_purge else ''))
+
     users_opts = "".join('<option value="%s" %s>%s</option>' % (
         r["id"], "selected" if uid == str(r["id"]) else "", esc(r["full_name"] or r["username"]))
         for r in q("SELECT id, username, full_name FROM users ORDER BY full_name"))
@@ -1523,8 +1631,28 @@ def h_activity(c):
             '</div><div class="actions"><button class="btn">نمایش</button>'
             '<a class="btn gray" href="/activity">پاک کردن فیلترها</a>'
             '<a class="btn gray" href="/activity?from=&amp;to=&amp;all=1">همه فعالیت‌ها</a></div></form></div>'
-            + activity_table(rows))
-    return ("html", layout(u, "تاریخچه فعالیت‌ها", body, "/activity"))
+            + purge_box + activity_table(rows))
+    return ("html", layout(u, "تاریخچه فعالیت‌ها", body, "/activity", c.query.get("msg")))
+
+
+def h_activity_purge(c):
+    """پاک کردن تاریخچه فعالیت‌ها (فقط مدیر): همه یا قدیمی‌تر از ۱/۳/۶/۱۲ ماه."""
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    if not u["role"] == "admin":
+        return msg_ok(c, "/activity", "پاک کردن تاریخچه فقط کار مدیر سیستم است.")
+    scope = (c.g("scope") or "").strip()
+    if scope == "all":
+        n = purge_activity(everything=True)
+        return msg_ok(c, "/activity", "همه تاریخچه فعالیت‌ها پاک شد (%d ردیف)." % n)
+    if scope.isdigit() and int(scope) in (1, 3, 6, 12):
+        months = int(scope)
+        n = purge_activity(months)
+        keep = dict(ACTIVITY_KEEP_OPTIONS).get(months, "%d ماه" % months)
+        return msg_ok(c, "/activity",
+                      "فعالیت‌های قدیمی‌تر از %s پاک شد (%d ردیف)." % (keep, n))
+    return msg_ok(c, "/activity", "مدت مورد نظر انتخاب نشده؛ هیچ ردیفی پاک نشد.")
 
 
 def item_activity_card(item_id):
@@ -6339,6 +6467,12 @@ def h_settings(c):
             + txt("app_name", "نام برنامه (روی نوار بالا)", st.get("app_name", DEFAULT_APP_NAME),
                   hint="مثلاً «حسابداری ریشه» — این نام با لوگوی شرکت در فاکتور فرق دارد.")
             + "".join(txt(k, lbl, st.get(k, "")) for k, lbl in COMPANY_KEYS)
+            + ('<div class="f"><label>مدت نگهداری تاریخچه فعالیت‌ها</label><select name="activity_keep">'
+               + "".join('<option value="%s"%s>%s</option>' % (
+                   m, " selected" if activity_keep_months() == m else "", esc(lbl))
+                   for m, lbl in ACTIVITY_KEEP_OPTIONS)
+               + '</select><div class="mut">ردیف‌های قدیمی‌تر از این مدت روزی یک بار خودکار پاک می‌شوند؛ '
+                 '«نگه‌داشتن همه» پاک‌سازی خودکار را خاموش می‌کند.</div></div>')
             + txt("lock_date", "قفل اسناد تا تاریخ (جلالی)", st.get("lock_date", ""),
                   hint="مثلاً 1405/06/31 — ثبت و تغییر فاکتور، تانکر و روزنامه تا این تاریخ بسته می‌شود. خالی = بدون قفل")
             + '</div><div class="f"><label>لوگوی شرکت (PNG، JPG یا SVG)</label>'
@@ -6362,6 +6496,8 @@ def h_settings_save(c):
     for k, _ in COMPANY_KEYS:
         set_setting(k, c.g(k))
     set_setting("app_name", (c.g("app_name") or "").strip() or DEFAULT_APP_NAME)
+    keep = (c.g("activity_keep") or "0").strip()
+    set_setting("activity_keep", keep if keep in ("0", "1", "3", "6", "12") else "0")
     lk = c.g("lock_date").strip()
     if lk:
         try:
@@ -7172,7 +7308,8 @@ ROUTES = [
     ("GET", r"^/items/(\d+)/producer/zero$", h_producer_zero),
     ("GET", r"^/items/(\d+)/producer/copy$", h_producer_copy),
     ("GET", r"^/invoices/(\d+)/print$", h_invoice_print),
-    ("GET", r"^/activity$", h_activity),     ("GET", r"^/settings$", h_settings), ("POST", r"^/settings/save$", h_settings_save),
+    ("GET", r"^/activity$", h_activity), ("POST", r"^/activity/purge$", h_activity_purge),
+         ("GET", r"^/settings$", h_settings), ("POST", r"^/settings/save$", h_settings_save),
     ("GET", r"^/settings/backup\.db$", h_backup_download),
     ("GET", r"^/items/template\.csv$", h_template),
     ("POST", r"^/items/bulk$", h_items_bulk),
@@ -7379,6 +7516,10 @@ class App(BaseHTTPRequestHandler):
 
 def main():
     init_db()
+    try:
+        auto_purge_activity()      # پاک‌سازی خودکار تاریخچه بر اساس تنظیمات (روزی یک بار)
+    except Exception:
+        pass
     srv = ThreadingHTTPServer((HOST, PORT), App)
     print("Barchalani accounting running on http://%s:%d" % (HOST, PORT), flush=True)
     srv.serve_forever()
