@@ -627,6 +627,63 @@ def main():
     check("بستن پاپ‌آپ آنلاین‌ها با کلیک بیرون کادر",
           "box.contains(e.target)" in server.ONLINE_JS and "Escape" in server.ONLINE_JS)
 
+    # ---- بخش ۲۰: ورود گروهی هزینه‌های فاکتور با کلید سه‌گانه ----
+    check("کلید شناسایی تانکر سه‌گانه است",
+          server.COST_KEY_COLS == ["تاریخ", "شماره_بارنامه", "ترانزیت"])
+    # دو تانکر با بارنامه یکسان در یک فاکتور (خطر اصلی) — باید مبهم شناخته شوند
+    ex("INSERT INTO invoices(number,date,created_by) VALUES('TEST-20','1405/03/12',1)")
+    _inv20 = q("SELECT id FROM invoices WHERE number='TEST-20'", one=True)["id"]
+    _p20 = q("SELECT id FROM ports LIMIT 1", one=True)
+    _pr20 = q("SELECT id FROM products LIMIT 1", one=True)
+    ex("""INSERT INTO items(invoice_id,date,inquiry_no,waybill_no,plate,waybill_weight,product_weight,
+             port_id,product_id,cargo_is_customer,charge_on_waybill,created_by)
+          VALUES(?,?,?,?,?,?,?,?,?,1,0,1)""",
+       (_inv20, "1405/03/12", "TR-77", "777001", "AMB-1", 20000, 20000,
+        _p20["id"] if _p20 else None, _pr20["id"] if _pr20 else None))
+    _a20 = q("SELECT id FROM items WHERE waybill_no='777001' ORDER BY id DESC", one=True)["id"]
+    ex("""INSERT INTO items(invoice_id,date,inquiry_no,waybill_no,plate,waybill_weight,product_weight,
+             port_id,product_id,cargo_is_customer,charge_on_waybill,created_by)
+          VALUES(?,?,?,?,?,?,?,?,?,1,0,1)""",
+       (_inv20, "1405/03/12", "TR-88", "777001", "AMB-2", 21000, 21000,
+        _p20["id"] if _p20 else None, _pr20["id"] if _pr20 else None))
+    _b20 = q("SELECT id FROM items WHERE waybill_no='777001' ORDER BY id DESC", one=True)["id"]
+    check("بارنامه تکراری با ترانزیت متفاوت، دو تانکر جدا شناخته می‌شوند",
+          len(server.match_invoice_item(_inv20, "1405/03/12", "777001", "TR-77")) == 1
+          and server.match_invoice_item(_inv20, "1405/03/12", "777001", "TR-77")[0]["id"] == _a20)
+    check("ترانزیت نادرست، تانکر را پیدا نمی‌کند",
+          server.match_invoice_item(_inv20, "1405/03/12", "777001", "TR-99") == [])
+    check("تاریخ متفاوت، تانکر را پیدا نمی‌کند",
+          server.match_invoice_item(_inv20, "1405/03/13", "777001", "TR-77") == [])
+    check("تانکر فاکتور دیگر با همین کلیدها پیدا نمی‌شود",
+          server.match_invoice_item(99999, "1405/03/12", "777001", "TR-77") == [])
+    # بدون ترانزیت در هر دو طرف: با بارنامه+تاریخ یکتا پیدا می‌شود
+    ex("UPDATE items SET inquiry_no='' WHERE id=?", (_b20,))
+    check("تانکر بدون شماره ترانزیت هم با تاریخ+بارنامه پیدا می‌شود",
+          len(server.match_invoice_item(_inv20, "1405/03/12", "777001", "")) == 1)
+    # بارنامه تکراری بدون ترانزیت در هر دو → مبهم
+    ex("UPDATE items SET inquiry_no='' WHERE id=?", (_a20,))
+    check("دو تانکر بدون ترانزیت با بارنامه یکسان، مبهم می‌شوند",
+          len(server.match_invoice_item(_inv20, "1405/03/12", "777001", "")) == 2)
+    check("مقدار خانه اکسل درست خوانده می‌شود (کاما، ارقام فارسی، واحد)",
+          server.db_text_number("۱٬۲۳۴") in ("1234", "1٬234".replace("٬", "")) or
+          server.db_text_number("12,500 افغانی") == "12500")
+    ex("DELETE FROM item_costs WHERE item_id IN (?,?)", (_a20, _b20))
+    ex("DELETE FROM item_field_values WHERE item_id IN (?,?)", (_a20, _b20))
+    ex("DELETE FROM items WHERE id IN (?,?)", (_a20, _b20))
+    ex("DELETE FROM invoices WHERE id=?", (_inv20,))
+    check("تانکرها و فاکتور آزمایشی بخش ۲۰ پاک شدند",
+          q("SELECT id FROM items WHERE waybill_no='777001'", one=True) is None
+          and q("SELECT id FROM invoices WHERE number='TEST-20'", one=True) is None)
+    # مسیر قدیمی حذف شده و مسیر تازه در جدول مسیرها هست
+    _routes = [(m, rx) for m, rx, _f in server.ROUTES]
+    check("مسیرهای تازه ورود هزینه در فاکتور ثبت شده‌اند",
+          ("GET", r"^/invoices/(\d+)/costs$") in _routes
+          and ("GET", r"^/invoices/(\d+)/costs\.xlsx$") in _routes
+          and ("POST", r"^/invoices/(\d+)/costs/import$") in _routes)
+    import inspect as _insp
+    check("ورود هزینه از فرم تانکرها برداشته شد",
+          "costs/import" not in _insp.getsource(server.h_items))
+
     print()
     if fails:
         print("ناموفق: %d تست" % len(fails))

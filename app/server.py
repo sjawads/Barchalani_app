@@ -13,7 +13,7 @@ import jalali as J
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
-from db import q, ex, init_db, connect, check_pw
+from db import q, ex, init_db, connect, check_pw, latinize_digits
 import calc
 
 HOST = os.environ.get("BARCHALANI_HOST", "0.0.0.0")
@@ -1205,7 +1205,7 @@ ACT_RULES = [
     ("/items/bulk", "عملیات گروهی تانکرها", "تانکر", "ids"),
     ("/items/costs/save", "ثبت هزینه‌های تانکر", "تانکر", "item_id"),
     ("/items/costs/action", "عملیات هزینه‌های تانکر", "تانکر", "ids"),
-    ("/items/costs/import", "ورود هزینه‌ها از اکسل", "تانکر", "invoice_id"),
+    ("/items/costs/import", "ورود هزینه‌ها از اکسل (مسیر قدیمی)", "تانکر", "invoice_id"),
     ("/items/import/commit", "ورود گروهی تانکرها از اکسل", "تانکر", None),
     ("/items/new-invoice", "ساخت فاکتور از تانکرها", "فاکتور", None),
     ("/items/xlsx", "خروجی اکسل تانکرها", "تانکر", "ids"),
@@ -1236,6 +1236,11 @@ ACT_GET_RULES = [
     (r"^/items/(\d+)/producer/copy$", "کپی هزینه مشتری به محصول‌کننده", "تانکر"),
     (r"^/items/(\d+)/recalc$", "بازمحاسبه تانکر", "تانکر"),
     (r"^/contracts/(\d+)/recalc$", "بازمحاسبه قرارداد", "قرارداد"),
+]
+
+# کارهای POSTی که شناسه در مسیر دارند
+ACT_POST_RULES = [
+    (r"^/invoices/(\d+)/costs/import$", "ورود گروهی هزینه‌های فاکتور از اکسل", "فاکتور"),
 ]
 
 # انواع عملیات گروهی تانکرها
@@ -1384,6 +1389,13 @@ def log_request(user, method, path, form, res, ip=""):
     if method == "POST":
         action, entity, id_key = act_rule(path)
         ids = _ids_of(form, id_key)
+        if not action:
+            for rx, act, ent in ACT_POST_RULES:
+                mt = re.match(rx, path)
+                if mt:
+                    action, entity = act, ent
+                    ids = [int(g) for g in mt.groups() if g and g.isdigit()]
+                    break
         if path == "/items/bulk":
             action = ACT_BULK.get((form.get("action") or form.get("op") or "").strip(), "")
     elif method == "GET":
@@ -3153,6 +3165,7 @@ def h_invoice_view(c, iid):
         acts = ('<div class="actions"><a class="btn" href="/invoices/%d/print" target="_blank">چاپ / PDF فاکتور</a>'
                 '<a class="btn gray" href="/items/new?invoice_id=%d">افزودن تانکر به این فاکتور</a>'
                 '<a class="btn gray" href="/invoices/%d/import">ورود گروهی از اکسل (داخل این فاکتور)</a>'
+                '<a class="btn gray" href="/invoices/%d/costs">ورود گروهی هزینه‌ها (اکسل)</a>'
                 '<a class="btn gray" href="/invoices/%d/xlsx">ذخیره اکسل این فاکتور</a>'
                 '<a class="btn gray" href="/invoices/edit/%d">ویرایش فاکتور</a>'
                 '<a class="btn gray" href="/journal/new?invoice_id=%d">ثبت دریافتی برای این فاکتور</a>'
@@ -3160,7 +3173,7 @@ def h_invoice_view(c, iid):
                 '<input type="hidden" name="id" value="%d">'
                 '<button class="btn gray">%s</button></form>'
                 '%s</div>'
-                % (inv["id"], inv["id"], inv["id"], inv["id"], inv["id"], inv["id"],
+                % (inv["id"], inv["id"], inv["id"], inv["id"], inv["id"], inv["id"], inv["id"],
                    "open" if inv["closed"] else "close",
                    'onsubmit="return confirm(\'فاکتور باز شود؟\')"' if inv["closed"]
                    else 'onsubmit="return confirm(\'فاکتور بسته شود؟ در فهرست «بسته» می‌رود و در آبشاری‌ها '
@@ -3703,9 +3716,7 @@ def h_items(c):
                '<a class="btn gray" href="/items/import">ورود گروهی از اکسل (مشخصات + هزینه‌ها)</a>'
                '<a class="btn gray" href="/items/template.csv">دانلود قالب تانکرها</a>'
                '<a class="btn gray" href="/items/fields">کاتالوگ مشخصات تانکر</a></div>' if can(u, "item") else "")
-            + ('<div class="actions"><a class="btn gray" href="/items/costs/import">ورود گروهی هزینه‌ها (تنها هزینه)</a>'
-               '<a class="btn gray" href="/items/costs/template.csv">دانلود قالب هزینه‌ها</a></div>'
-               if can(u, "cost") else ""))
+            )
     return ("html", layout(u, "تانکرها", body, "/items", c.query.get("msg")))
 
 
@@ -6583,26 +6594,14 @@ def cost_columns():
 
 
 def h_costs_import(c):
+    """صفحه قدیمی «ورود گروهی هزینه‌ها» — به داخل فاکتور منتقل شده است."""
     r = need(c.user, "cost")
     if r:
         return r
-    body = ('<h1>ورود گروهی هزینه‌ها از اکسل</h1><div class="card">'
-            '<p class="mut">محاسبات را در اکسل انجام دهید و نتیجه را با همین قالب وارد کنید. '
-            'ستون اول شماره بارنامه تانکر است؛ بقیه ستون‌ها نام هزینه‌ها. ستون‌هایی که آخرشان '
-            '<b>(محصول‌کننده)</b> دارد به سمت محصول‌کننده ثبت می‌شوند. خالی گذاشتن یک خانه یعنی '
-            '«دست نزن». هزینه‌های دالری و جنسی هم در قالب جداگانه هستند.</p>'
-            '<div class="actions"><a class="btn gray" href="/items/costs/template.xlsx">دانلود قالب اکسل هزینه‌ها</a>'
-            '<a class="btn gray" href="/items/costs/template.csv">قالب CSV</a></div>'
-            '<form method="post" action="/items/costs/import" enctype="multipart/form-data">'
-            '<div class="f"><label>فایل اکسل (xlsx) یا CSV</label><input type="file" name="file" '
-            'accept=".xlsx,.xlsm,.csv,.txt" style="width:auto"></div>'
-            '<div class="actions"><button class="btn">بارگذاری</button></div></form>'
-
-            '<p class="mut" style="margin-top:10px">یا محتوای CSV را اینجا بچسبانید:</p>'
-            '<form method="post" action="/items/costs/import"><div class="f">'
-            '<textarea name="csv" rows="9" placeholder="شماره_بارنامه,فواید عامه,محصولی,کمیسیون بارچالان"></textarea>'
-            '</div><div class="actions"><button class="btn">پردازش متن</button></div></form></div>')
-    return ("html", layout(c.user, "ورود هزینه‌ها", body, "/items", c.query.get("msg")))
+    return msg_ok(c, "/invoices",
+                  "«ورود گروهی هزینه‌ها» به داخل فاکتور منتقل شد: فاکتور را باز کنید و از دکمه "
+                  "«ورود گروهی هزینه‌ها (اکسل)» استفاده کنید؛ آنجا تانکرها با تاریخ + شماره بارنامه "
+                  "+ شماره ترانزیت شناخته می‌شوند.")
 
 
 def h_template_xlsx(c):
@@ -6643,6 +6642,260 @@ def h_costs_template(c):
     w.writerow([sample_item["waybill_no"] if sample_item else "10225"] + ["" for _ in cols])
     data = ("\ufeff" + buf.getvalue()).encode("utf-8")
     return ("raw", ("text/csv; charset=utf-8", data, "attachment; filename=costs-template.csv"))
+
+
+COST_KEY_COLS = ["تاریخ", "شماره_بارنامه", "ترانزیت"]
+
+
+def inv_costs_export(inv):
+    """فایل اکسل هزینه‌های یک فاکتور — همان فایلی که بعد از ویرایش دوباره وارد می‌شود."""
+    ids = [r["id"] for r in q("SELECT id FROM items WHERE invoice_id=? AND COALESCE(deleted_at,'')='' "
+                              "ORDER BY date, id", (inv["id"],))]
+    cols = cost_columns()
+    header = COST_KEY_COLS + ["پلاک"] + [n for n, _, _ in cols]
+    rows = []
+    for iid in ids:
+        it = q("SELECT * FROM items WHERE id=?", (iid,), one=True)
+        cells = q("SELECT * FROM item_costs WHERE item_id=?", (iid,))
+        by = {(c["cost_type_id"], c["side"]): c for c in cells}
+        row = [it["date"] or "", it["waybill_no"] or "", it["inquiry_no"] or "", it["plate"] or ""]
+        for _n, ct, side in cols:
+            c = by.get((ct["id"], side))
+            if not c:
+                row.append("")
+            elif ct["currency"] == "USD":
+                row.append(float(c["amount_usd"] or 0))
+            elif ct["currency"] == "KG":
+                row.append(float(c["qty_kg"] or 0))
+            else:
+                row.append(float(c["amount_afn"] or 0))
+        rows.append(row)
+    widths = [13, 15, 14, 13] + [max(12, min(26, len(n) + 4)) for n, _, _ in cols]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = ("هزینه‌های " + str(inv["number"]))[:30]
+    ws.sheet_view.rightToLeft = True
+    ws.append(header)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="0D6B7A")
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    for r in rows:
+        ws.append(r)
+    for i, w_ in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(i)].width = w_
+    ws.freeze_panes = "A2"
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def h_invoice_costs(c, iid):
+    """ورود گروهی هزینه‌های تانکرهای یک فاکتور (اکسل) — با کلید سه‌گانه."""
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    if not (can(u, "cost") or can(u, "invoice")):
+        return need(u, "cost")
+    inv = q("SELECT * FROM invoices WHERE id=?", (int(iid),), one=True)
+    if not inv:
+        return ("html", layout(u, "یافت نشد", '<div class="err">فاکتور وجود ندارد.</div>'))
+    items = q("SELECT * FROM items WHERE invoice_id=? AND COALESCE(deleted_at,'')='' ORDER BY date, id",
+              (inv["id"],))
+    key_rows = [dict(d=esc(it["date"] or ""), wb=esc(it["waybill_no"] or "—"),
+                     tr=esc(it["inquiry_no"] or "—"), p=esc(it["plate"] or "—"))
+                for it in items]
+    locked = "" if not inv["closed"] else (
+        '<div class="err">این فاکتور بسته است؛ برای تغییر هزینه‌ها اول آن را باز کنید.</div>')
+    form_upload = "" if inv["closed"] else (
+        '<form method="post" action="/invoices/%d/costs/import" enctype="multipart/form-data">'
+        '<div class="f"><label>فایل اکسل (xlsx) یا CSV</label>'
+        '<input type="file" name="file" accept=".xlsx,.xlsm,.csv,.txt" style="width:auto"></div>'
+        '<div class="actions"><button class="btn">بارگذاری و اعمال هزینه‌ها</button></div></form>'
+        '<p class="mut" style="margin-top:10px">یا محتوای CSV را اینجا بچسبانید:</p>'
+        '<form method="post" action="/invoices/%d/costs/import">'
+        '<div class="f"><textarea name="csv" rows="8" placeholder="تاریخ,شماره_بارنامه,ترانزیت,فواید عامه,'
+        'محصولی (محصول‌کننده)"></textarea></div>'
+        '<div class="actions"><button class="btn gray">پردازش متن</button></div></form>'
+        % (inv["id"], inv["id"]))
+    body = ('<h1>ورود گروهی هزینه‌های فاکتور %s</h1>' % esc(inv["number"])
+            + locked +
+            '<div class="card"><h2>چطور کار می‌کند؟</h2>'
+            '<p class="mut">۱) فایل اکسل هزینه‌های <b>همین فاکتور</b> را بگیرید (ستون‌ها با مقادیر فعلی پر است). '
+            '۲) در اکسل اصلاح کنید. ۳) همان فایل را همین‌جا بارگذاری کنید. '
+            'هر تانکر با <b>تاریخ + شماره بارنامه + شماره ترانزیت</b> شناخته می‌شود — اگر این سه با هم '
+            'هم‌خوانی نداشته باشند یا در این فاکتور نباشند، آن سطر <b>رد می‌شود</b> (شماره بارنامه تنها کافی نیست). '
+            'خانه خالی یعنی «این هزینه را دست نزن». هزینه‌هایی که وارد می‌کنید «دستی» ثبت می‌شوند و بازمحاسبه '
+            'بعدی آن‌ها را تغییر نمی‌دهد.</p>'
+            '<div class="actions">'
+            '<a class="btn" href="/invoices/%d/costs.xlsx">دانلود اکسل هزینه‌های این فاکتور</a>'
+            '<a class="btn gray" href="/invoices/%d/xlsx">اکسل کامل فاکتور</a>'
+            '<a class="btn gray" href="/invoices/%d">بازگشت به فاکتور</a></div></div>'
+            '<div class="card"><h2>کلیدهای تانکرهای این فاکتور (%d تانکر)</h2>'
+            '<p class="mut">این‌ها همان مقدارهایی هستند که باید در سه ستون اول فایل باشند.</p>'
+            % (inv["id"], inv["id"], inv["id"], len(items))
+            + rows_to_table(key_rows, [("d", "تاریخ"), ("wb", "شماره بارنامه"), ("tr", "شماره ترانزیت"),
+                                       ("p", "پلاک")], empty="این فاکتور تانکر ندارد.")
+            + '</div>'
+            '<div class="card"><h2>بارگذاری فایل اصلاح‌شده</h2>' + (form_upload or '<p class="mut">—</p>')
+            + '</div>')
+    crumbs = [("فاکتورها", "/invoices"), (inv["number"], "/invoices/%d" % inv["id"]), ("ورود گروهی هزینه‌ها", None)]
+    return ("html", layout(u, "ورود گروهی هزینه‌ها", body, "/invoices",
+                           c.query.get("msg"), crumbs=crumbs))
+
+
+def h_invoice_costs_xlsx(c, iid):
+    """دانلود اکسل هزینه‌های فاکتور (برای ویرایش در اکسل)."""
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    if not (can(u, "cost") or can(u, "invoice")):
+        return need(u, "cost")
+    inv = q("SELECT * FROM invoices WHERE id=?", (int(iid),), one=True)
+    if not inv:
+        return ("html", layout(u, "یافت نشد", '<div class="err">فاکتور وجود ندارد.</div>'))
+    data = inv_costs_export(inv)
+    fname = ("costs-%s.xlsx" % (inv["number"] or inv["id"])).replace("/", "-")
+    return ("raw", (XLSX_CT, data, "attachment; filename=%s" % fname))
+
+
+def _key_text(v):
+    """متن کلید: ارقام فارسی→لاتین، حذف فاصله اضافه و نیم‌فاصله."""
+    return str(v or "").replace("\u200c", " ").replace(" ", "").strip().lower()
+
+
+def _key_date(v):
+    """تاریخ شمسی به شکل استاندارد 1405/03/11 (اگر نشد، خودِ متن)."""
+    txt = str(v or "").strip()
+    if not txt:
+        return ""
+    try:
+        return J.fmt(J.parse(txt))
+    except Exception:
+        return _key_text(txt)
+
+
+def match_invoice_item(inv_id, date_val, waybill, transit):
+    """تانکر این فاکتور را با کلید سه‌گانه (تاریخ + بارنامه + ترانزیت) پیدا می‌کند."""
+    rows = q("SELECT * FROM items WHERE invoice_id=? AND COALESCE(deleted_at,'')=''", (int(inv_id),))
+    d = _key_date(date_val)
+    wb = _key_text(waybill)
+    tr = _key_text(transit)
+    hits = [r for r in rows
+            if _key_date(r["date"]) == d and _key_text(r["waybill_no"]) == wb
+            and _key_text(r["inquiry_no"]) == tr]
+    return hits
+
+
+def h_invoice_costs_import(c, iid):
+    """اعمال فایل هزینه‌ها روی تانکرهای یک فاکتور، با تطبیق سه‌گانه."""
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    if not (can(u, "cost") or can(u, "invoice")):
+        return need(u, "cost")
+    inv = q("SELECT * FROM invoices WHERE id=?", (int(iid),), one=True)
+    if not inv:
+        return ("html", layout(u, "یافت نشد", '<div class="err">فاکتور وجود ندارد.</div>'))
+    back = "/invoices/%d/costs" % inv["id"]
+    if inv["closed"]:
+        return msg_ok(c, back, "این فاکتور بسته است؛ اول آن را باز کنید.")
+    raw = c.form.get("__file", b"") or c.form.get("csv", "")
+    if not (raw.strip() if isinstance(raw, str) else raw.strip()):
+        return msg_ok(c, back, "فایلی انتخاب نشد.")
+    try:
+        rows = sheet_rows(raw, "file.xlsx" if raw[:2] == b"PK" else "")
+    except RuntimeError as e:
+        return msg_ok(c, back, str(e))
+    if not rows:
+        return msg_ok(c, back, "فایل خالی بود.")
+
+    header = [_key_text(h) for h in rows[0]]
+    # نام‌های جایگزین برای کلیدها
+    aliases = {"تاریخ": ("تاریخ",), "شماره_بارنامه": ("شماره_بارنامه", "شمارهبارنامه", "بارنامه"),
+               "ترانزیت": ("ترانزیت", "شماره_ترانزیت", "شمارهاستعلام", "استعلام")}
+    pos = {}
+    for key, names in aliases.items():
+        for i, h in enumerate(header):
+            if h in [_key_text(n) for n in names]:
+                pos[key] = i
+                break
+    missing = [k for k in COST_KEY_COLS if k not in pos]
+    if missing:
+        return msg_ok(c, back, "ستون‌های کلیدی در سطر اول پیدا نشد: %s. از فایل اکسل خود فاکتور استفاده کنید."
+                      % "، ".join(missing))
+    by_header = {_key_text(name): (t, side) for name, t, side in cost_columns()}
+    plan = [(i, by_header[h][0], by_header[h][1]) for i, h in enumerate(header) if h in by_header]
+    if not plan:
+        return msg_ok(c, back, "هیچ ستون هزینه‌ای در سطر اول شناخته نشد.")
+
+    n_ok = n_cells = 0
+    bad = []
+    for li, row in enumerate(rows[1:], start=2):
+        if not row or not any(str(x).strip() for x in row):
+            continue
+        def cell(k):
+            i = pos[k]
+            return row[i] if i < len(row) else ""
+        d_raw, wb_raw, tr_raw = cell("تاریخ"), cell("شماره_بارنامه"), cell("ترانزیت")
+        if not (_key_text(d_raw) and _key_text(wb_raw)):
+            bad.append("سطر %d: تاریخ و شماره بارنامه باید پر باشند" % li)
+            continue
+        hits = match_invoice_item(inv["id"], d_raw, wb_raw, tr_raw)
+        if not hits:
+            bad.append("سطر %d: تانکر با این سه کلید در این فاکتور نیست (%s | %s | %s)"
+                       % (li, str(d_raw).strip(), str(wb_raw).strip(), str(tr_raw).strip()))
+            continue
+        if len(hits) > 1:
+            bad.append("سطر %d: %d تانکر با همین سه کلید هست — مبهم است، رد شد" % (li, len(hits)))
+            continue
+        item = hits[0]
+        n_ok += 1
+        for idx, ct, side in plan:
+            if idx >= len(row):
+                continue
+            val = db_text_number(row[idx])
+            if val == "":
+                continue
+            try:
+                numv = float(val)
+            except ValueError:
+                bad.append("سطر %d: مقدار «%s» در ستون %s عدد نیست" % (li, row[idx], ct["name"]))
+                continue
+            existing = q("SELECT * FROM item_costs WHERE item_id=? AND cost_type_id=? AND side=?",
+                         (item["id"], ct["id"], side), one=True)
+            afn = existing["amount_afn"] if existing else 0
+            usd = existing["amount_usd"] if existing else 0
+            kg = existing["qty_kg"] if existing else 0
+            cur_val = {"AFN": afn, "USD": usd, "KG": kg}.get(ct["currency"], afn) or 0
+            if ct["currency"] == "USD":
+                usd = numv
+            elif ct["currency"] == "KG":
+                kg = numv
+            else:
+                afn = numv
+            if existing and abs(float(cur_val) - float(numv)) < 0.0001:
+                continue                      # مقدار عوض نشده؛ دست نمی‌زنیم
+            if existing:
+                ex("UPDATE item_costs SET amount_afn=?, amount_usd=?, qty_kg=?, manual=1 WHERE id=?",
+                   (afn, usd, kg, existing["id"]))
+            else:
+                ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual)
+                      VALUES(?,?,?,?,?,?,1)""", (item["id"], ct["id"], side, afn, usd, kg))
+            n_cells += 1
+    calc.recalc_invoice(inv["id"])
+    msg = "%d تانکر بررسی شد و %d خانه هزینه در فاکتور %s تغییر کرد." % (n_ok, n_cells, inv["number"])
+    if bad:
+        msg += " %d سطر رد شد: %s" % (len(bad), "؛ ".join(bad[:4]) + (" …" if len(bad) > 4 else ""))
+    return msg_ok(c, back, msg)
+
+
+def db_text_number(v):
+    """مقدار خانه اکسل → متن عددی (حذف کاما، ارقام فارسی، علامت درصد/واحد)."""
+    txt = latinize_digits(str(v or "")).replace(",", "").replace("٬", "").strip()
+    for junk in ("افغانی", "دالر", "$", "؋", "کیلو", "kg", "٪", "%"):
+        txt = txt.replace(junk, "")
+    return txt.strip()
 
 
 def h_costs_import_post(c):
@@ -7308,6 +7561,9 @@ ROUTES = [
     ("GET", r"^/items/(\d+)/producer/zero$", h_producer_zero),
     ("GET", r"^/items/(\d+)/producer/copy$", h_producer_copy),
     ("GET", r"^/invoices/(\d+)/print$", h_invoice_print),
+    ("GET", r"^/invoices/(\d+)/costs$", h_invoice_costs),
+    ("GET", r"^/invoices/(\d+)/costs\.xlsx$", h_invoice_costs_xlsx),
+    ("POST", r"^/invoices/(\d+)/costs/import$", h_invoice_costs_import),
     ("GET", r"^/activity$", h_activity), ("POST", r"^/activity/purge$", h_activity_purge),
          ("GET", r"^/settings$", h_settings), ("POST", r"^/settings/save$", h_settings_save),
     ("GET", r"^/settings/backup\.db$", h_backup_download),
