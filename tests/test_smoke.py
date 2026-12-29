@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "app"))
 
 import db          # noqa: E402
 import calc        # noqa: E402
+import jalali as J  # noqa: E402
 from db import q, ex  # noqa: E402
 
 fails = []
@@ -374,6 +375,118 @@ def main():
             one=True)["c"] == 1 and before_items >= 1)
     check("دانش حسابداری (روزنامه) با حذف فاکتور پاک نمی‌شود",
           q("SELECT COUNT(*) c FROM journal WHERE invoice_id=?", (inv,), one=True)["c"] == 0)
+
+    print("۱۵) مالک بار، اکسل، جستجوی پیشرفته، روزنامه و گزارش حساب")
+
+    class _G:
+        def __init__(self, query=None, form=None, path="/x"):
+            self.query = query or {}
+            self.form = form or {}
+            self.path = path
+            self.user = q("SELECT * FROM users WHERE username='admin'", one=True)
+
+        def g(self, k, d=""):
+            return self.form.get(k, self.query.get(k, d))
+
+        def gi(self, k, d=0):
+            try:
+                return int(float(self.g(k, d) or d))
+            except (TypeError, ValueError):
+                return d
+
+        def gf(self, k, d=0.0):
+            try:
+                return float(str(self.g(k, d)).replace(",", "") or d)
+            except (TypeError, ValueError):
+                return d
+
+        def gj(self, k, d=""):
+            return J.parse(self.g(k, d))
+
+    # داده مستقل برای این بخش (بخش‌های قبل تانکر/فاکتور خودشان را حذف کرده‌اند)
+    _live = q("SELECT * FROM items WHERE COALESCE(deleted_at,'')='' ORDER BY id LIMIT 1", one=True)
+    if not _live:
+        _live_id = ex("""INSERT INTO items(date,waybill_no,plate,product_id,product_weight,
+                        waybill_weight,usd_rate) VALUES('1405/05/05','S15-WB','99ZZ999',1,22000,22000,65)""")
+        _live = q("SELECT * FROM items WHERE id=?", (_live_id,), one=True)
+    iid = _live["id"]
+    inv15 = ex("INSERT INTO invoices(number,date,contract_id,producer_account_id,note,created_by) "
+               "VALUES('TMP-S15','1405/05/05',?,?,'تست بخش ۱۵',1)", (cid, prod))
+    ex("UPDATE items SET invoice_id=?, deleted_at='', deleted_by='' WHERE id=?", (inv15, iid))
+    calc.apply_costs(iid)
+    calc.recalc_invoice(inv15)
+
+    # مالک بار: در ورود گروهی شناسایی و در فهرست/اکسل نمایش داده می‌شود
+    cmap = server.import_cost_map()
+    check("ستون «ف.م.ن 60 پول (محصول‌کننده)» به سمت محصول‌کننده شناخته می‌شود",
+          cmap.get(server.norm_key("ف.م.ن 60 پول (محصول‌کننده)")) and
+          cmap[server.norm_key("ف.م.ن 60 پول (محصول‌کننده)")][1] == "producer")
+    cols_x, rows_x = server.items_table_data([iid])
+    check("اکسل تانکرها ستون «مالک_بار» و ستون‌های هزینه دارد",
+          "مالک_بار" in cols_x and len(cols_x) > 30 and len(rows_x) == 1, len(cols_x))
+    check("اکسل تانکرها فایل معتبر تولید می‌کند", server.items_xlsx([iid])[:2] == b"PK")
+
+    # جستجوی پیشرفته
+    plate = q("SELECT plate FROM items WHERE id=?", (iid,), one=True)["plate"]
+    where, args = server.item_search_filter(_G({"plate": plate[:4]}))
+    found = [r["id"] for r in q("SELECT id FROM items WHERE " + where, tuple(args))]
+    check("جستجوی پیشرفته با شماره ترانزیت، همان تانکر را پیدا می‌کند", iid in found, found)
+    _owner = q("SELECT id FROM accounts WHERE type='customer' LIMIT 1", one=True)["id"]
+    ex("UPDATE items SET cargo_owner_id=? WHERE id=?", (_owner, iid))
+    _oname = q("SELECT name FROM accounts WHERE id=?", (_owner,), one=True)["name"]
+    where2, args2 = server.item_search_filter(_G({"owner": _oname[:6]}))
+    check("جستجو بر اساس مالک بار کار می‌کند",
+          len(q("SELECT id FROM items WHERE " + where2, tuple(args2))) >= 1)
+    where3, args3 = server.item_search_filter(_G({"from": "1405/01/01", "to": "1405/12/29"}))
+    check("جستجو با بازه تاریخ کار می‌کند",
+          len(q("SELECT id FROM items WHERE " + where3, tuple(args3))) >= 1)
+
+    # اکسل فاکتور
+    check("اکسل فاکتور تولید می‌شود", server.invoice_xlsx(inv15)[:2] == b"PK")
+
+    # شرح فاکتور در گزارش‌ها
+    desc = server.invoice_desc(inv15)
+    check("شرح گزارش شامل شماره فاکتور و تناژ/تعداد است",
+          "فاکتور" in desc and "تانکر" in desc and "کیلو" in desc, desc[:80])
+
+    # گزارش حساب: ستون‌های جدا برای بدهکار و بستانکار + جمع دالری
+    _party = q("SELECT party_account_id p FROM contracts WHERE id=?", (cid,), one=True)["p"]
+    html = server.h_rep_account(_G({"account_id": str(_party), "all": "1"}))[1]
+    check("گزارش حساب ستون‌های جدا برای بدهکار/بستانکار افغانی و دالری دارد",
+          "بدهکار افغانی" in html and "بستانکار افغانی" in html
+          and "بدهکار دالری" in html and "بستانکار دالری" in html)
+    check("گزارش حساب مجموع بدهی و دریافتی دالری را نشان می‌دهد",
+          "مجموع بدهی دالری" in html and "مجموع دریافتی دالری" in html)
+    check("گزارش حساب فیلتر تاریخ دارد", 'name="from"' in html and 'name="to"' in html)
+
+    # روزنامه: پیش‌فرض امروز، ذخیره/ویرایش/حذف
+    fr, to, _q = server.journal_filters(_G({}))
+    check("روزنامه به‌صورت پیش‌فرض فقط امروز را نشان می‌دهد",
+          fr == to and fr == J.fmt(J.today_j()), (fr, to))
+    fr2, to2, _q2 = server.journal_filters(_G({"all": "1"}))
+    check("با «بدون محدودیت تاریخ» بازه خالی می‌شود", fr2 == "" and to2 == "")
+    _today = J.fmt(J.today_j())
+    _accs = q("SELECT id FROM accounts ORDER BY id LIMIT 2")
+    a_deb, a_cred = _accs[0]["id"], _accs[1]["id"]
+    server.h_journal_save(_G(form={"date": _today, "note": "تست حذف/ویرایش", "debit_account_id": str(a_deb),
+                                   "credit_account_id": str(a_cred), "amount_afn": "1000"}))
+    jid = q("SELECT id FROM journal WHERE note='تست حذف/ویرایش'", one=True)["id"]
+    server.h_journal_save(_G(form={"id": str(jid), "date": _today, "note": "تست ویرایش‌شده",
+                                   "debit_account_id": str(a_deb), "credit_account_id": str(a_cred),
+                                   "amount_afn": "2500"}))
+    jrow = q("SELECT * FROM journal WHERE id=?", (jid,), one=True)
+    check("ردیف روزنامه ویرایش می‌شود", jrow and jrow["note"] == "تست ویرایش‌شده"
+          and abs(jrow["amount_afn"] - 2500) < 0.01, dict(jrow) if jrow else None)
+    server.h_journal_delete(_G(form={"id": str(jid), "back": "/journal"}))
+    check("ردیف روزنامه حذف می‌شود", q("SELECT id FROM journal WHERE id=?", (jid,), one=True) is None)
+    check("ردیف تکراری روزنامه ساخته نمی‌شود",
+          q("SELECT COUNT(*) c FROM journal WHERE note='تست ویرایش‌شده'", one=True)["c"] == 0)
+
+    # پاک‌سازی داده بخش ۱۵
+    ex("DELETE FROM item_costs WHERE item_id=?", (iid,))
+    ex("DELETE FROM item_field_values WHERE item_id=?", (iid,))
+    ex("UPDATE items SET invoice_id=NULL WHERE id=?", (iid,))
+    ex("DELETE FROM invoices WHERE id=?", (inv15,))
 
     print()
     if fails:

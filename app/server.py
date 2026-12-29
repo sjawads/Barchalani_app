@@ -10,6 +10,9 @@ from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import jalali as J
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.utils import get_column_letter
 from db import q, ex, init_db, connect, check_pw
 import calc
 
@@ -366,7 +369,8 @@ APP_JS = r"""
       return li;
     }
 
-    (function buildList() {
+    function buildList() {
+      list.innerHTML = '';
       Array.prototype.forEach.call(sel.children, function (n) {
         if (n.tagName === 'OPTGROUP') {
           var g = document.createElement('li');
@@ -379,7 +383,8 @@ APP_JS = r"""
           list.appendChild(mkItem(n));
         }
       });
-    })();
+    }
+    buildList();
 
     function sync() {
       var o = sel.options[sel.selectedIndex];
@@ -472,7 +477,8 @@ APP_JS = r"""
       btn.focus();
     }
 
-    var api = { open: open, close: close, btn: btn, pop: pop, sel: sel };
+    var api = { open: open, close: close, btn: btn, pop: pop, sel: sel,
+                rebuild: function () { buildList(); sync(); } };
 
     btn.addEventListener('click', function () {
       if (pop.classList.contains('open')) close(); else open();
@@ -489,11 +495,18 @@ APP_JS = r"""
       else if (e.key === 'Tab') { close(); }
     });
     sel.addEventListener('change', sync);
+    sel.__ss = api;   // برای وقتی گزینه‌ها با جاوااسکریپت عوض می‌شوند
     window.addEventListener('resize', function () { if (active === api) place(); });
     document.addEventListener('scroll', function () { if (active === api) place(); }, true);
   }
 
   // ساخت آدرس گزارش با پرچم print یا xlsx (بدون new URL)
+  // بعد از عوض‌کردن گزینه‌های یک <select> با جاوااسکریپت، فهرست جستجوپذیر را نو می‌کند
+  window.bkRefreshSelect = function (sel) {
+    if (sel && sel.__ss) { sel.__ss.rebuild(); }
+    return false;
+  };
+
   window.bkRep = function (mode) {
     var other = (mode === 'print') ? 'xlsx' : 'print';
     var qs = location.search.replace(/^\?/, '').split('&').filter(function (p) {
@@ -1643,6 +1656,181 @@ def h_invoices(c):
     return ("html", layout(u, "فاکتورها", body, "/invoices", c.query.get("msg")))
 
 
+# ---------------- ورود/خروجی اکسل داخل فاکتور ----------------
+def invoice_xlsx(iid):
+    """اکسل این فاکتور: خلاصه + تانکرها (همه مشخصات و هزینه‌ها)."""
+    inv = q("SELECT * FROM invoices WHERE id=?", (int(iid),), one=True)
+    if not inv:
+        return None
+    ids = [r["id"] for r in q("SELECT id FROM items WHERE invoice_id=? AND COALESCE(deleted_at,'')='' "
+                              "ORDER BY date, id", (inv["id"],))]
+    cols, rows = items_table_data(ids)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "خلاصه"
+    ws.sheet_view.rightToLeft = True
+    con = q("SELECT * FROM contracts WHERE id=?", (inv["contract_id"],), one=True) if inv["contract_id"] else None
+    info = [("شماره فاکتور", inv["number"]), ("تاریخ", inv["date"]),
+            ("قرارداد", con["name"] if con else "—"),
+            ("مشتری (طرف قرارداد)", acc_name(con["party_account_id"]) if con else "—"),
+            ("محصول‌کننده", acc_name(inv["producer_account_id"]) or "—"),
+            ("تعداد تانکر", len(ids)), ("وزن محصولی (کیلو)", float(inv["total_kg"] or 0)),
+            ("هزینه مشتری افغانی", float(inv["total_afn_customer"] or 0)),
+            ("هزینه مشتری دالری", float(inv["total_usd_customer"] or 0)),
+            ("هزینه محصول‌کننده افغانی", float(inv["total_afn_producer"] or 0)),
+            ("هزینه محصول‌کننده دالری", float(inv["total_usd_producer"] or 0)),
+            ("بدهی جنسی (کیلو)", float(inv["total_phys_kg"] or 0)),
+            ("وضعیت", "بسته" if inv["closed"] else "باز"), ("شرح", inv["note"] or "")]
+    ws.append(["عنوان", "مقدار"])
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="0D6B7A")
+    for k, v in info:
+        ws.append([k, v])
+    ws.column_dimensions["A"].width = 28
+    ws.column_dimensions["B"].width = 42
+    if ids:
+        write_sheet(wb.create_sheet("تانکرها"), cols, rows)
+    exp = q("SELECT ie.*, ct.name FROM invoice_expenses ie LEFT JOIN cost_types ct ON ct.id=ie.cost_type_id "
+            "WHERE ie.invoice_id=? ORDER BY ie.id", (inv["id"],))
+    if exp:
+        ws2 = wb.create_sheet("مصارف متفرقه")
+        ws2.sheet_view.rightToLeft = True
+        ws2.append(["تاریخ", "نوع", "سمت", "مبلغ افغانی", "مبلغ دالری", "توضیح"])
+        for cell in ws2[1]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="0D6B7A")
+        for r in exp:
+            ws2.append([r["date"], r["name"] or "متفرقه",
+                        "مشتری" if r["side"] == "customer" else "محصول‌کننده",
+                        float(r["amount_afn"] or 0), float(r["amount_usd"] or 0), r["note"] or ""])
+        for i, w_ in enumerate([12, 22, 14, 16, 14, 26], start=1):
+            ws2.column_dimensions[get_column_letter(i)].width = w_
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def h_invoice_xlsx(c, iid):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    inv = q("SELECT * FROM invoices WHERE id=?", (int(iid),), one=True)
+    if not inv:
+        return ("html404", layout(u, "یافت نشد", '<div class="err">فاکتور وجود ندارد.</div>'))
+    data = invoice_xlsx(inv["id"])
+    name = ("invoice-%s.xlsx" % inv["number"]).replace("/", "-")
+    return ("raw", (XLSX_CT, data, "attachment; filename=%s" % name))
+
+
+def h_invoice_import_page(c, iid):
+    """صفحه ورود گروهی از اکسل داخل یک فاکتور."""
+    u = c.user
+    inv = q("SELECT * FROM invoices WHERE id=?", (int(iid),), one=True)
+    if not inv:
+        return ("html404", layout(u, "یافت نشد", '<div class="err">فاکتور وجود ندارد.</div>'))
+    con = q("SELECT * FROM contracts WHERE id=?", (inv["contract_id"],), one=True) if inv["contract_id"] else None
+    body = ('<h1>ورود گروهی تانکرها از اکسل — فاکتور %s</h1><div class="card">'
+            '<p class="mut">هر سطر این فایل یک تانکر است و <b>مستقیم در همین فاکتور</b> ثبت می‌شود '
+            '(قرارداد: %s — مشتری: %s — محصول‌کننده: %s). لازم نیست بعد از ورود، هر تانکر را جداگانه '
+            'ادیت کنید؛ مشخصات و هزینه‌ها یک‌جا وارد می‌شوند.</p>'
+            '<p class="mut">ستون‌ها با نامشان شناخته می‌شوند، پس ترتیب مهم نیست: تاریخ، شماره_بارنامه، راننده، '
+            'شماره_تماس، ترانزیت، نوع_بار، وزن_بارنامه، وزن_محصولی، بندر، <b>مالک_بار</b>، مبدا و بعد '
+            'همه ستون‌های هزینه (ستونی که آخرش «(محصول‌کننده)» دارد به سمت محصول‌کننده ثبت می‌شود، '
+            'مثل «ف.م.ن 60 پول (محصول‌کننده)»).</p>'
+            '<p class="mut">قاعده: خانه‌ای که در فایل خالی باشد <b>صفر</b> ثبت می‌شود (نه محاسبه خودکار)؛ '
+            'در صفحه پیش‌نمایش می‌توانید «ستون‌های خالی خودکار محاسبه شوند» را تیک بزنید.</p>'
+            '<div class="actions"><a class="btn" href="/invoices/%d/import/sample.xlsx">دانلود فایل نمونه (با داده)</a>'
+            '<a class="btn gray" href="/invoices/%d/import/template.xlsx">قالب خالی</a>'
+            '<a class="btn gray" href="/invoices/%d">بازگشت به فاکتور</a></div>'
+            '<form method="post" action="/invoices/%d/import" enctype="multipart/form-data">'
+            '<div class="f"><label>فایل اکسل (xlsx) یا CSV</label>'
+            '<input type="file" name="file" accept=".xlsx,.xlsm,.csv,.txt" style="width:auto"></div>'
+            '<div class="actions"><button class="btn">بارگذاری و پیش‌نمایش</button></div></form>'
+            '<p class="mut" style="margin-top:10px">یا محتوای CSV را اینجا بچسبانید:</p>'
+            '<form method="post" action="/invoices/%d/import"><div class="f">'
+            '<textarea name="csv" rows="6" placeholder="تاریخ,شماره_بارنامه,ترانزیت,راننده,وزن_بارنامه,وزن_محصولی,مالک_بار,نوع_بار,فواید عامه,هزینه فی تن (دالری)"></textarea>'
+            '</div><div class="actions"><button class="btn">پردازش متن</button></div></form></div>'
+            % (esc(inv["number"]), esc(con["name"] if con else "—"),
+               esc(acc_name(con["party_account_id"]) if con else "—"),
+               esc(acc_name(inv["producer_account_id"]) or "—"),
+               inv["id"], inv["id"], inv["id"], inv["id"], inv["id"]))
+    return ("html", layout(u, "ورود گروهی به فاکتور", body, "/invoices",
+                           crumbs=[("فاکتورها", "/invoices"), (inv["number"], "/invoices/%d" % inv["id"]),
+                                   ("ورود گروهی", None)]))
+
+
+def h_invoice_import_post(c, iid):
+    """بارگذاری فایل داخل فاکتور → همان مرحله پیش‌نمایش ورود گروهی."""
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    r = need(u, "item")
+    if r:
+        return r
+    inv = q("SELECT * FROM invoices WHERE id=?", (int(iid),), one=True)
+    if not inv:
+        return ("html404", layout(u, "یافت نشد", '<div class="err">فاکتور وجود ندارد.</div>'))
+    if inv["closed"]:
+        return msg_ok(c, "/invoices/%d" % inv["id"],
+                      "فاکتور %s بسته است؛ اول آن را باز کنید تا بتوان تانکر وارد کرد." % inv["number"])
+    c.form = dict(c.form)
+    c.form["pin_invoice"] = str(inv["id"])
+    return h_items_import_post(c)
+
+
+def h_invoice_import_sample_file(c, iid):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    data = invoice_import_sample(int(iid), with_data=True)
+    return ("raw", (XLSX_CT, data, "attachment; filename=invoice-import-sample.xlsx"))
+
+
+def h_invoice_import_template_file(c, iid):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    data = invoice_import_sample(int(iid), with_data=False)
+    return ("raw", (XLSX_CT, data, "attachment; filename=invoice-import-template.xlsx"))
+
+
+def h_items_import_sample(c):
+    """فایل نمونه ورود گروهی تانکرها (با چند سطر داده)."""
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    data = invoice_import_sample(None, with_data=True)
+    return ("raw", (XLSX_CT, data, "attachment; filename=items-import-sample.xlsx"))
+
+
+def invoice_import_sample(iid, with_data=True):
+    """فایل نمونه ورود گروهی (برای فاکتور یا کلی)."""
+    inv = q("SELECT * FROM invoices WHERE id=?", (int(iid),), one=True) if iid else None
+    cols = list(CSV_COLS) + [d["name"] for d in item_field_defs()] + \
+           [name for name, _c, _sd in cost_columns()]
+    if inv:
+        cols = [c for c in cols if c not in ("فاکتور",)]
+    base = ["1405/03/11", "10225", "علی رضا", "0799252525", "42AB253", "گاز مایع",
+            "25000", "25050", "تورغندی", "شرکت محمدی", "", "کابل"]
+    if inv is None:
+        base[10] = ""          # ستون فاکتور خالی
+    n_cost = len(cost_columns())
+    row1 = list(base) + ["" for _ in item_field_defs()] + ["" for _ in range(n_cost)]
+    rows = [row1]
+    if with_data:
+        for k in range(1, 3):
+            r2 = list(base)
+            r2[1] = str(10225 + k)
+            r2[4] = "4%sAB25%s" % (k, k)
+            r2[6] = str(25000 + k * 500)
+            r2[7] = str(25050 + k * 500)
+            r2[2] = "راننده نمونه %d" % (k + 1)
+            rows.append(r2 + ["" for _ in item_field_defs()] + ["" for _ in range(n_cost)])
+    widths = [13, 14, 16, 14, 13, 14, 13, 13, 14, 18, 16, 14]
+    return xlsx_rows(cols, rows, widths=widths, title="نمونه ورود گروهی")
+
+
 def contract_name(cid):
     if not cid:
         return "—"
@@ -1797,6 +1985,22 @@ def h_invoice_view(c, iid):
                           prod=esc(prod_name(it["product_id"])), wb=money(it["waybill_weight"]),
                           w=money(it["product_weight"]), lit=money(it["liters"]),
                           pt=(" + ".join(_cp) if _cp else "—"),
+                          act=(('<form method="post" action="/items/bulk" style="display:inline">'
+                                '<input type="hidden" name="ids" value="%d">'
+                                '<input type="hidden" name="action" value="free">'
+                                '<input type="hidden" name="back" value="/invoices/%d">'
+                                '<button class="btn sm gray" title="تانکر از این فاکتور جدا می‌شود '
+                                '(حذف نمی‌شود)">برداشتن</button></form> '
+                                '<form method="post" action="/items/bulk" style="display:inline" '
+                                'onsubmit="return confirm(\'تانکر %s از فاکتور جدا و به سطل بازیافت '
+                                'منتقل شود؟ (بعداً قابل بازگرداندن است)\')">'
+                                '<input type="hidden" name="ids" value="%d">'
+                                '<input type="hidden" name="action" value="delete">'
+                                '<input type="hidden" name="back" value="/invoices/%d">'
+                                '<button class="btn sm red">حذف</button></form>')
+                               % (it["id"], inv["id"], esc(it["waybill_no"] or it["id"]).replace("'", "\\'"),
+                                  it["id"], inv["id"])
+                               if (can(u, "item") or can(u, "invoice")) and not inv["closed"] else ""),
                           afn=money(afn_val), usd=money(t["usd_customer"]),
                           rate=money(t["rate"]) if usd_mode and t["rate"] else "—",
                           ph=money(t["phys_kg"]),
@@ -1807,7 +2011,7 @@ def h_invoice_view(c, iid):
              ("pt", "ضریب فی تن", "num"), ("afn", "هزینه مشتری (افغانی)", "num")]
     if usd_mode:
         icols.append(("rate", "نرخ ارز", "num"))
-    icols += [("usd", "دالری", "num"), ("ph", "جنسی (کیلو)", "num")]
+    icols += [("usd", "دالری", "num"), ("ph", "جنسی (کیلو)", "num"), ("act", "", "", True)]
     tbl = rows_to_table(irows, icols, empty="تانکری به این فاکتور وصل نیست.")
     head = ('<div class="grid">'
             '<div class="kpi"><span class="mut">تعداد تانکر</span><b>%s</b></div>'
@@ -1902,13 +2106,15 @@ def h_invoice_view(c, iid):
     if can(u, "invoice"):
         acts = ('<div class="actions"><a class="btn" href="/invoices/%d/print" target="_blank">چاپ / PDF فاکتور</a>'
                 '<a class="btn gray" href="/items/new?invoice_id=%d">افزودن تانکر به این فاکتور</a>'
+                '<a class="btn gray" href="/invoices/%d/import">ورود گروهی از اکسل (داخل این فاکتور)</a>'
+                '<a class="btn gray" href="/invoices/%d/xlsx">ذخیره اکسل این فاکتور</a>'
                 '<a class="btn gray" href="/invoices/edit/%d">ویرایش فاکتور</a>'
                 '<a class="btn gray" href="/journal/new?invoice_id=%d">ثبت دریافتی برای این فاکتور</a>'
                 '<form method="post" action="/invoices/%s" style="display:inline" %s>'
                 '<input type="hidden" name="id" value="%d">'
                 '<button class="btn gray">%s</button></form>'
                 '%s</div>'
-                % (inv["id"], inv["id"], inv["id"], inv["id"],
+                % (inv["id"], inv["id"], inv["id"], inv["id"], inv["id"], inv["id"],
                    "open" if inv["closed"] else "close",
                    'onsubmit="return confirm(\'فاکتور باز شود؟\')"' if inv["closed"]
                    else 'onsubmit="return confirm(\'فاکتور بسته شود؟ در فهرست «بسته» می‌رود و در آبشاری‌ها '
@@ -2332,7 +2538,8 @@ def h_items(c):
                   '<button class="btn sm red">حذف همیشگی</button></form>' % (it["id"], it["id"]))
             rows.append(dict(chk=op, link='<a href="/items/%d">%s</a>' % (it["id"], esc(it["waybill_no"] or it["id"])),
                              date=esc(it["deleted_at"] or "—"), plate=esc(it["plate"]),
-                             driver=esc(it["driver_name"]), prod=esc(prod_name(it["product_id"])),
+                             driver=esc(it["driver_name"]), own=esc(acc_name(it["cargo_owner_id"]) or "—"),
+                             prod=esc(prod_name(it["product_id"])),
                              w=money(it["product_weight"]),
                              inv=esc(q("SELECT number FROM invoices WHERE id=?", (it["invoice_id"],), one=True)["number"]
                                      if it["invoice_id"] else "—"),
@@ -2341,6 +2548,7 @@ def h_items(c):
         rows.append(dict(chk='<input type="checkbox" name="ids" value="%d" form="bulk" style="width:auto">' % it["id"],
                          link='<a href="/items/%d">%s</a>' % (it["id"], esc(it["waybill_no"] or it["id"])),
                          date=it["date"], plate=esc(it["plate"]), driver=esc(it["driver_name"]),
+                         own=esc(acc_name(it["cargo_owner_id"]) or "—"),
                          prod=esc(prod_name(it["product_id"])), w=money(it["product_weight"]),
                          inv=esc(q("SELECT number FROM invoices WHERE id=?", (it["invoice_id"],), one=True)["number"]
                                  if it["invoice_id"] else "—"),
@@ -2350,7 +2558,8 @@ def h_items(c):
     col_chk = ("chk", "عملیات", "", True) if trash else ("chk", "", "", True)
     col_date = "حذف‌شده در" if trash else "تاریخ"
     tbl = rows_to_table(rows, [col_chk, ("link", "بارنامه", "", True), ("date", col_date),
-                               ("plate", "ترانزیت"), ("driver", "راننده"), ("prod", "نوع بار"),
+                               ("plate", "ترانزیت"), ("driver", "راننده"), ("own", "مالک بار"),
+                               ("prod", "نوع بار"),
                                ("w", "وزن محصولی", "num"), ("inv", "فاکتور"), ("afn", "هزینه مشتری", "num"),
                                ("ph", "جنسی (کیلو)", "num")]
                               + [("x%d" % d["id"], d["name"]) for d in list_defs],
@@ -2382,6 +2591,8 @@ def h_items(c):
                       '<select name="target" id="bulk-target" style="width:auto" onchange="return bkNewInv(this)">'
                       '<option value="">— فاکتور مقصد —</option>%s'
                       '<option value="__new__">＋ ایجاد فاکتور جدید…</option></select>')
+                   + '<button class="btn gray sm" name="do" value="export" title="همه مشخصات و هزینه‌ها">'
+                     'خروجی اکسل انتخاب‌شده‌ها</button>'
                    + '<button class="btn">اجرا</button></form>')
         bulk = bar_tpl % (sc_inv, sc_free, esc(back_url)) if trash else bar_tpl % (
             sc_inv, sc_free, esc(back_url),
@@ -2442,6 +2653,7 @@ def h_items(c):
     body = ('<h1>تانکرها</h1>' + tabs + datebar + cnt
             + bulk + tbl
             + ('<div class="actions"><a class="btn" href="/items/new">ثبت تانکر</a>'
+               '<a class="btn gray" href="/items/search">جستجوی پیشرفته + خروجی اکسل</a>'
                '<a class="btn gray" href="/items/import">ورود گروهی از اکسل (مشخصات + هزینه‌ها)</a>'
                '<a class="btn gray" href="/items/template.csv">دانلود قالب تانکرها</a>'
                '<a class="btn gray" href="/items/fields">کاتالوگ مشخصات تانکر</a></div>' if can(u, "item") else "")
@@ -2890,6 +3102,8 @@ def h_items_bulk(c):
                                   tuple(args))]
     if not ids:
         return msg_ok(c, back, "هیچ تانکری انتخاب نشده بود؛ هیچ تغییری انجام نشد.")
+    if (c.g("do") or "") == "export":       # خروجی اکسل تانکرهای انتخاب‌شده
+        return ("raw", (XLSX_CT, items_xlsx(ids), "attachment; filename=tankers-selected.xlsx"))
 
     action = (c.g("action") or "").strip()
     target = c.gi("target") or None
@@ -2972,6 +3186,257 @@ def h_items_bulk(c):
     if action == "delete" and done:
         msg += " از فهرست تانکرها → «سطل بازیافت» می‌توانید بازگردانید."
     return msg_ok(c, back, msg)
+
+
+
+# ---------------- خروجی اکسل تانکرها + جستجوی پیشرفته ----------------
+XLSX_CT = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def item_costs_map(ids):
+    """{item_id: {(cost_type_id, side): (afn, usd, kg)}} برای خروجی اکسل."""
+    out = {}
+    if not ids:
+        return out
+    ph = ",".join("?" * len(ids))
+    for r in q("SELECT * FROM item_costs WHERE item_id IN (%s)" % ph, tuple(ids)):
+        out.setdefault(r["item_id"], {})[(r["cost_type_id"], r["side"])] = (
+            float(r["amount_afn"] or 0), float(r["amount_usd"] or 0), float(r["qty_kg"] or 0))
+    return out
+
+
+def items_table_data(ids):
+    """(ستون‌ها، سطرها) برای اکسل تانکرها — همه مشخصات، کاتالوگ، هزینه‌ها و جمع‌ها."""
+    ids = [int(x) for x in ids]
+    if not ids:
+        ids = [r["id"] for r in q("SELECT id FROM items WHERE COALESCE(deleted_at,'')='' ORDER BY date, id")]
+    ph = ",".join("?" * len(ids))
+    items = q("SELECT * FROM items WHERE id IN (%s) ORDER BY date, id" % ph, tuple(ids))
+    fields = item_field_defs(active_only=False)
+    vals = {}
+    if fields:
+        fph = ",".join("?" * len(fields))
+        for r in q("SELECT * FROM item_field_values WHERE field_id IN (%s)" % fph,
+                   tuple(d["id"] for d in fields)):
+            vals[(r["item_id"], r["field_id"])] = r["value"]
+    costs = cost_columns()
+    cmap = item_costs_map([it["id"] for it in items])
+    cols = (["ردیف", "شماره_بارنامه", "تاریخ", "ترانزیت", "راننده", "شماره_تماس", "مالک_بار",
+             "نوع_بار", "بندر", "وزن_بارنامه", "وزن_محصولی", "لیتراژ", "مبدا", "فاکتور", "قرارداد",
+             "محصول‌کننده"] + [d["name"] for d in fields] + [name for name, _c, _sd in costs]
+            + ["جمع مشتری افغانی", "جمع مشتری دالری", "هزینه محصول‌کننده افغانی",
+               "هزینه محصول‌کننده دالری", "بدهی جنسی (کیلو)", "ضریب فی تن دالری",
+               "ضریب فی تن افغانی", "وضعیت", "یادداشت"])
+    data_rows = []
+    for n, it in enumerate(items, start=1):
+        t = calc.item_totals(it["id"])
+        inv = q("SELECT * FROM invoices WHERE id=?", (it["invoice_id"],), one=True) if it["invoice_id"] else None
+        row = [n, it["waybill_no"] or "", it["date"], it["plate"] or "", it["driver_name"] or "",
+               it["driver_phone"] or "", acc_name(it["cargo_owner_id"]) or "",
+               prod_name(it["product_id"]) or "",
+               (q("SELECT name FROM ports WHERE id=?", (it["port_id"],), one=True) or {"name": ""})["name"]
+               if it["port_id"] else "",
+               float(it["waybill_weight"] or 0), float(it["product_weight"] or 0),
+               float(it["liters"] or 0), it["origin"] or "",
+               inv["number"] if inv else "", contract_name(inv["contract_id"]) if inv else "",
+               acc_name(it["producer_account_id"]) or ""]
+        row += [vals.get((it["id"], d["id"]), "") for d in fields]
+        cm = cmap.get(it["id"], {})
+        for _name, ct, side in costs:
+            a, u, kk = cm.get((ct["id"], side), (0.0, 0.0, 0.0))
+            cur = (ct["currency"] or "AFN").upper()
+            row.append(round(kk if cur == "KG" else (u if cur == "USD" else a), 2))
+        row += [round(float(t["afn_customer_raw"] or 0), 2), round(float(t["usd_customer"] or 0), 2),
+                round(float(t["afn_producer"] or 0), 2), round(float(t["usd_producer"] or 0), 2),
+                round(float(t["phys_kg"] or 0), 3), round(float(t.get("pt_coef_usd") or 0), 4),
+                round(float(t.get("pt_coef_afn") or 0), 4),
+                ("سطل بازیافت" if (it["deleted_at"] or "").strip() else "عادی"),
+                it["note"] or ""]
+        data_rows.append(row)
+    return cols, data_rows
+
+
+ITEM_XLSX_WIDTHS = [6, 14, 12, 13, 18, 14, 18, 13, 12, 13, 13, 10, 14, 15, 18, 20]
+
+
+def write_sheet(ws, cols, rows):
+    ws.sheet_view.rightToLeft = True
+    ws.append(cols)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="0D6B7A")
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    for row in rows:
+        ws.append(row)
+    for i, w_ in enumerate(ITEM_XLSX_WIDTHS, start=1):
+        ws.column_dimensions[get_column_letter(i)].width = w_
+    for i in range(len(ITEM_XLSX_WIDTHS) + 1, len(cols) + 1):
+        ws.column_dimensions[get_column_letter(i)].width = 16
+    ws.freeze_panes = "B2"
+
+
+def items_xlsx(ids, title="تانکرها"):
+    """فایل اکسل تانکرها."""
+    cols, rows = items_table_data(ids)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = title[:30]
+    write_sheet(ws, cols, rows)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def item_search_filter(c):
+    """شرط‌های جستجوی پیشرفته تانکرها از query‌استرینگ."""
+    where, args = ["COALESCE(deleted_at,'')=''"], []
+    gv = lambda k: (c.query.get(k) or "").strip()
+
+    def like(col, val):
+        if val:
+            where.append("%s LIKE ?" % col)
+            args.append("%" + val + "%")
+
+    like("plate", gv("plate"))
+    like("waybill_no", gv("waybill"))
+    like("driver_name", gv("driver"))
+    like("origin", gv("origin"))
+    if gv("owner"):
+        where.append("cargo_owner_id IN (SELECT id FROM accounts WHERE name LIKE ?)")
+        args.append("%" + gv("owner") + "%")
+    if gv("product"):
+        where.append("product_id IN (SELECT id FROM products WHERE name LIKE ?)")
+        args.append("%" + gv("product") + "%")
+    if gv("port"):
+        where.append("port_id IN (SELECT id FROM ports WHERE name LIKE ?)")
+        args.append("%" + gv("port") + "%")
+    if gv("invoice"):
+        where.append("invoice_id IN (SELECT id FROM invoices WHERE number LIKE ?)")
+        args.append("%" + gv("invoice") + "%")
+    if gv("state") == "free":
+        where.append("invoice_id IS NULL")
+    elif gv("state") == "linked":
+        where.append("invoice_id IS NOT NULL")
+    if gv("from"):
+        try:
+            where.append("date>=?")
+            args.append(J.fmt(J.parse(gv("from"))))
+        except Exception:
+            pass
+    if gv("to"):
+        try:
+            where.append("date<=?")
+            args.append(J.fmt(J.parse(gv("to"))))
+        except Exception:
+            pass
+    for key, col, op in (("wmin", "product_weight", ">="), ("wmax", "product_weight", "<=")):
+        if gv(key):
+            try:
+                where.append("%s %s ?" % (col, op))
+                args.append(float(gv(key).replace(",", "")))
+            except ValueError:
+                pass
+    if gv("fval"):
+        if gv("fid"):
+            where.append("id IN (SELECT item_id FROM item_field_values WHERE field_id=? AND value LIKE ?)")
+            args += [int(gv("fid")), "%" + gv("fval") + "%"]
+        else:
+            where.append("id IN (SELECT item_id FROM item_field_values WHERE value LIKE ?)")
+            args.append("%" + gv("fval") + "%")
+    return " AND ".join(where), args
+
+
+def h_items_xlsx(c):
+    """خروجی اکسل: یا تانکرهای انتخاب‌شده (POST ids) یا نتایج جستجو (GET)."""
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    g = guard_read(u, "item", "تانکرها")
+    if g:
+        return g
+    ids = [int(x) for x in (c.form.get("ids", "") if c.form else "").split(",") if x.strip().isdigit()]
+    if ids:
+        data = items_xlsx(ids)
+        name = "tankers-selected.xlsx"
+    else:
+        where, args = item_search_filter(c)
+        rows = q("SELECT id FROM items WHERE " + where + " ORDER BY date, id", tuple(args))
+        data = items_xlsx([r["id"] for r in rows])
+        name = "tankers-search.xlsx"
+    return ("raw", (XLSX_CT, data, "attachment; filename=%s" % name))
+
+
+def h_items_search(c):
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    g = guard_read(u, "item", "تانکرها")
+    if g:
+        return g
+    where, args = item_search_filter(c)
+    items = q("SELECT * FROM items WHERE " + where + " ORDER BY date DESC, id DESC LIMIT 500", tuple(args))
+    flds = item_field_defs()
+    irows = []
+    for it in items:
+        t = calc.item_totals(it["id"])
+        irows.append(dict(
+            chk='<input type="checkbox" name="ids" value="%d" form="expx" style="width:auto">' % it["id"],
+            link='<a href="/items/%d">%s</a>' % (it["id"], esc(it["waybill_no"] or it["id"])),
+            date=it["date"], plate=esc(it["plate"]), driver=esc(it["driver_name"]),
+            own=esc(acc_name(it["cargo_owner_id"]) or "—"), prod=esc(prod_name(it["product_id"])),
+            w=money(it["product_weight"]),
+            inv=esc((q("SELECT number FROM invoices WHERE id=?", (it["invoice_id"],), one=True) or
+                     {"number": "—"})["number"] if it["invoice_id"] else "بدون فاکتور"),
+            afn=money(t["afn_customer"]), usd=money(t["usd_customer"])))
+    qs = urllib.parse.urlencode({k: v for k, v in c.query.items() if k != "msg"})
+    fields_opts = ('<option value="">همه مشخصات کاتالوگ</option>' +
+                   "".join('<option value="%d"%s>%s</option>'
+                           % (d["id"], " selected" if str(d["id"]) == (c.query.get("fid") or "") else "",
+                              esc(d["name"])) for d in flds))
+    val = lambda k: esc((c.query.get(k) or ""))
+    form = ('<div class="card"><form method="get" action="/items/search">'
+            '<div class="form-grid">'
+            '<div class="f"><label>شماره ترانزیت (پلاک)</label>'
+            '<input name="plate" value="%s" autocomplete="off" placeholder="42AB253"></div>'
+            '<div class="f"><label>شماره بارنامه</label><input name="waybill" value="%s" autocomplete="off"></div>'
+            '<div class="f"><label>راننده</label><input name="driver" value="%s" autocomplete="off"></div>'
+            '<div class="f"><label>مالک بار</label><input name="owner" value="%s" autocomplete="off" placeholder="شرکت محمدی"></div>'
+            '<div class="f"><label>نوع جنس</label><input name="product" value="%s" autocomplete="off" placeholder="گاز مایع"></div>'
+            '<div class="f"><label>بندر</label><input name="port" value="%s" autocomplete="off"></div>'
+            '<div class="f"><label>شماره فاکتور</label><input name="invoice" value="%s" autocomplete="off"></div>'
+            '<div class="f"><label>وضعیت فاکتور</label><select name="state">'
+            '<option value="">همه</option>'
+            '<option value="free"%s>بدون فاکتور</option>'
+            '<option value="linked"%s>داخل فاکتور</option></select></div>'
+            '<div class="f"><label>از تاریخ</label><input name="from" value="%s" placeholder="1405/01/01" inputmode="numeric" autocomplete="off"></div>'
+            '<div class="f"><label>تا تاریخ</label><input name="to" value="%s" placeholder="1405/12/29" inputmode="numeric" autocomplete="off"></div>'
+            '<div class="f"><label>وزن از (کیلو)</label><input name="wmin" value="%s" inputmode="decimal" autocomplete="off"></div>'
+            '<div class="f"><label>وزن تا (کیلو)</label><input name="wmax" value="%s" inputmode="decimal" autocomplete="off"></div>'
+            '<div class="f"><label>مشخصه کاتالوگ</label><select name="fid">%s</select></div>'
+            '<div class="f"><label>مقدار مشخصه</label><input name="fval" value="%s" autocomplete="off" placeholder="مثلاً شماره جواز محصولی"></div>'
+            '</div><div class="actions"><button class="btn">جستجو</button>'
+            '<a class="btn gray" href="/items/search">پاک کردن</a></div></form></div>'
+            % (val("plate"), val("waybill"), val("driver"), val("owner"), val("product"), val("port"),
+               val("invoice"), " selected" if c.query.get("state") == "free" else "",
+               " selected" if c.query.get("state") == "linked" else "",
+               val("from"), val("to"), val("wmin"), val("wmax"), fields_opts, val("fval")))
+    exp = ('<form id="expx" method="post" action="/items/xlsx" class="actions bulkbar">'
+           '<button type="button" class="btn gray sm" onclick="return bkCheckAll(\'expx\', true)">انتخاب همه</button>'
+           '<button type="button" class="btn gray sm" onclick="return bkCheckAll(\'expx\', false)">هیچ‌کدام</button>'
+           '<span class="pill" data-count="expx" data-count-form="expx">هیچ‌کدام انتخاب نشده</span>'
+           '<button class="btn">خروجی اکسل انتخاب‌شده‌ها</button>'
+           '<a class="btn gray" href="/items/xlsx?%s">اکسل همه نتایج</a></form>' % esc(qs))
+    body = ('<h1>جستجوی پیشرفته تانکرها</h1>' + form
+            + '<p class="mut" style="margin:8px 0 6px">%d تانکر پیدا شد%s.</p>'
+              % (len(items), " (حداکثر ۵۰۰ مورد نمایش داده می‌شود)" if len(items) >= 500 else "")
+            + exp
+            + rows_to_table(irows, [("chk", "", "", True), ("link", "بارنامه", "", True), ("date", "تاریخ"),
+                                    ("plate", "ترانزیت"), ("driver", "راننده"), ("own", "مالک بار"),
+                                    ("prod", "نوع بار"), ("w", "وزن محصولی", "num"), ("inv", "فاکتور"),
+                                    ("afn", "هزینه مشتری", "num"), ("usd", "دالری", "num")],
+                            empty="با این مشخصات تانکری پیدا نشد."))
+    return ("html", layout(u, "جستجوی تانکرها", body, "/items",
+                           crumbs=[("تانکرها", "/items"), ("جستجوی پیشرفته", None)]))
 
 
 # ---------------- قراردادها ----------------
@@ -3192,6 +3657,48 @@ def h_contract_close(c):
 
 
 # ---------------- روزنامه ----------------
+def journal_filters(c):
+    """فیلترهای روزنامه: بازه تاریخ (پیش‌فرض امروز) و جستجوی متن."""
+    u_all = c.query.get("all") == "1" or c.query.get("from") == "" and c.query.get("to") == ""
+    fr = (c.query.get("from") or "").strip()
+    to = (c.query.get("to") or "").strip()
+    qtxt = (c.query.get("q") or "").strip()
+    if not fr and not to and not c.query.get("all") and not qtxt:
+        fr = to = J.fmt(J.today_j())          # پیش‌فرض: فقط ردیف‌های امروز
+    if fr:
+        try:
+            fr = J.fmt(J.parse(fr))
+        except Exception:
+            fr = ""
+    if to:
+        try:
+            to = J.fmt(J.parse(to))
+        except Exception:
+            to = ""
+    return fr, to, qtxt
+
+
+def journal_rows(fr, to, qtxt, limit=None):
+    """ردیف‌های روزنامه با فیلتر تاریخ و جستجو (شرح/طرف حساب/قرارداد/فاکتور)."""
+    sql, args, where = "SELECT * FROM journal", [], []
+    if fr:
+        where.append("date>=?")
+        args.append(fr)
+    if to:
+        where.append("date<=?")
+        args.append(to)
+    if qtxt:
+        where.append("""(note LIKE ? OR contract_id IN (SELECT id FROM contracts WHERE name LIKE ?)
+                        OR invoice_id IN (SELECT id FROM invoices WHERE number LIKE ?)
+                        OR debit_account_id IN (SELECT id FROM accounts WHERE name LIKE ?)
+                        OR credit_account_id IN (SELECT id FROM accounts WHERE name LIKE ?))""")
+        args += ["%%%s%%" % qtxt] * 5
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY date DESC, id DESC" + (" LIMIT %d" % limit if limit else "")
+    return q(sql, tuple(args))
+
+
 def h_journal(c):
     u = c.user
     if not u:
@@ -3199,29 +3706,88 @@ def h_journal(c):
     g = guard_read(u, "journal", "روزنامه")
     if g:
         return g
+    fr, to, qtxt = journal_filters(c)
+    data = journal_rows(fr, to, qtxt, limit=2000)
     rows = []
-    fr = c.query.get("from_", "")
-    to = c.query.get("to", "")
-    sql = "SELECT * FROM journal"
-    args = []
-    if fr and to:
-        sql += " WHERE date BETWEEN ? AND ?"
-        args = [fr, to]
-    for r in q(sql + " ORDER BY date DESC, id DESC LIMIT 500", tuple(args)):
+    edit_ok = can(u, "journal")
+    for r in data:
+        act = ""
+        if edit_ok:
+            act = ('<a class="btn sm gray" href="/journal/edit/%d">ویرایش</a> '
+                   '<form method="post" action="/journal/delete" style="display:inline" '
+                   'onsubmit="return confirm(\'این ردیف روزنامه حذف شود؟\')">'
+                   '<input type="hidden" name="id" value="%d">'
+                   '<input type="hidden" name="back" value="/journal">'
+                   '<button class="btn sm red">حذف</button></form>' % (r["id"], r["id"]))
         rows.append(dict(date=r["date"], note=esc(r["note"] or ""),
                          dr=esc(acc_name(r["debit_account_id"])), cr=esc(acc_name(r["credit_account_id"])),
                          afn=money(r["amount_afn"]), usd=money(r["amount_usd"]),
                          con=esc(contract_name(r["contract_id"])),
                          inv=esc(q("SELECT number FROM invoices WHERE id=?", (r["invoice_id"],), one=True)["number"]
-                                 if r["invoice_id"] else "—")))
-    body = ('<h1>روزنامه</h1>' + rows_to_table(
-        rows, [("date", "تاریخ"), ("note", "شرح"), ("dr", "بدهکار"), ("cr", "بستانکار"),
-               ("afn", "مبلغ افغانی", "num"), ("usd", "مبلغ دالری", "num"), ("con", "قرارداد"), ("inv", "فاکتور")])
-        + ('<div class="actions"><a class="btn" href="/journal/new">ثبت ردیف جدید</a>'
-           '<a class="btn gray" href="/journal/import">ورود گروهی از اکسل</a>'
-           '<a class="btn gray" href="/journal/template.xlsx">قالب اکسل روزنامه</a></div>'
-           if can(u, "journal") else ""))
+                                 if r["invoice_id"] else "—"), act=act))
+    tot_a = sum(float(r["amount_afn"] or 0) for r in data)
+    tot_u = sum(float(r["amount_usd"] or 0) for r in data)
+    qs_x = urllib.parse.urlencode({"from": fr, "to": to, "q": qtxt})
+    fbar = ('<form method="get" class="actions" style="margin:0 0 8px">'
+            '<span class="mut">از تاریخ</span>'
+            '<input name="from" value="%s" placeholder="1405/01/01" style="width:115px" inputmode="numeric" autocomplete="off">'
+            '<span class="mut">تا تاریخ</span>'
+            '<input name="to" value="%s" placeholder="1405/12/29" style="width:115px" inputmode="numeric" autocomplete="off">'
+            '<input name="q" value="%s" placeholder="جستجو در شرح یا طرف حساب…" style="width:210px" autocomplete="off">'
+            '<button class="btn sm">نمایش</button>'
+            '<a class="btn gray sm" href="/journal?all=1">بدون محدودیت تاریخ</a>'
+            '<a class="btn gray sm" href="/journal">امروز</a></form>'
+            % (esc(fr), esc(to), esc(qtxt)))
+    body = ('<h1>روزنامه</h1>'
+            '<p class="mut" style="margin:0 0 8px">پیش‌فرض: فقط ردیف‌های امروز (%s). با بازه تاریخ یا جستجو '
+            'می‌توانید ردیف‌های بیشتری ببینید.</p>' % esc(J.fmt(J.today_j()))
+            + fbar
+            + ('<p class="mut" style="margin:0 0 6px">%d ردیف | مجموع افغانی: <b>%s</b> | مجموع دالری: <b>%s</b></p>'
+               % (len(data), money(tot_a), money(tot_u)))
+            + rows_to_table(rows, [("date", "تاریخ"), ("note", "شرح"), ("dr", "بدهکار"), ("cr", "بستانکار"),
+                                   ("afn", "مبلغ افغانی", "num"), ("usd", "مبلغ دالری", "num"),
+                                   ("con", "قرارداد"), ("inv", "فاکتور"), ("act", "", "", True)],
+                           empty="در این بازه ردیفی ثبت نشده است.")
+            + ('<div class="actions"><a class="btn" href="/journal/new">ثبت ردیف جدید</a>'
+               '<a class="btn gray" href="/journal/xlsx?%s">خروجی اکسل همین فهرست</a>'
+               '<a class="btn gray" href="/journal/import">ورود گروهی از اکسل</a>'
+               '<a class="btn gray" href="/journal/template.xlsx">قالب اکسل روزنامه</a></div>'
+               % esc(qs_x) if can(u, "journal") else ""))
     return ("html", layout(u, "روزنامه", body, "/journal", c.query.get("msg")))
+
+
+def h_journal_xlsx(c):
+    """خروجی اکسل روزنامه — همان بازه/جستجویی که انتخاب شده است."""
+    u = c.user
+    if not u:
+        return ("redirect", "/login")
+    g = guard_read(u, "journal", "روزنامه")
+    if g:
+        return g
+    fr, to, qtxt = journal_filters(c)
+    data = journal_rows(fr, to, qtxt)
+    cols = ["تاریخ", "شرح", "حساب بدهکار", "حساب بستانکار", "مبلغ افغانی", "مبلغ دالری",
+            "قرارداد", "فاکتور"]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "روزنامه"
+    ws.sheet_view.rightToLeft = True
+    ws.append(cols)
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+    for r in data:
+        ws.append([r["date"], r["note"] or "", acc_name(r["debit_account_id"]),
+                   acc_name(r["credit_account_id"]), float(r["amount_afn"] or 0),
+                   float(r["amount_usd"] or 0), contract_name(r["contract_id"]),
+                   (q("SELECT number FROM invoices WHERE id=?", (r["invoice_id"],), one=True)["number"]
+                    if r["invoice_id"] else "")])
+    for i, w_ in enumerate([12, 34, 22, 22, 15, 15, 22, 14], start=1):
+        ws.column_dimensions[get_column_letter(i)].width = w_
+    buf = io.BytesIO()
+    wb.save(buf)
+    name = "journal-%s.xlsx" % (fr or "all").replace("/", "-")
+    return ("raw", ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    buf.getvalue(), "attachment; filename=%s" % name))
 
 
 def journal_related(deb, cred):
@@ -3246,42 +3812,49 @@ def journal_related(deb, cred):
         (r["id"], r["number"], r["contract_id"]) for r in invs]
 
 
-def h_journal_new(c):
-    r = need(c.user, "journal")
-    if r:
-        return r
-    deb, cred = c.gi("debit") or c.gi("debit_account_id"), c.gi("credit") or c.gi("credit_account_id")
+def journal_form(row=None):
+    """فرم ثبت/ویرایش ردیف روزنامه (با آبشاری‌های جستجوپذیر و فیلترشده)."""
+    row = row or {}
+    deb = row.get("debit_account_id") or ""
+    cred = row.get("credit_account_id") or ""
     con_pairs, inv_pairs = journal_related(deb, cred)
     ready = bool(deb and cred)
     con_opts = [("", "—")] + [(i, n) for i, n in con_pairs]
     inv_opts = [("", "—")] + [(i, n) for i, n, _cid in inv_pairs]
+    if row.get("contract_id") and row["contract_id"] not in [i for i, _ in con_opts]:
+        con_opts.append((row["contract_id"], contract_name(row["contract_id"])))
+    if row.get("invoice_id") and row["invoice_id"] not in [i for i, _ in inv_opts]:
+        inv_opts.append((row["invoice_id"],
+                         (q("SELECT number FROM invoices WHERE id=?", (row["invoice_id"],), one=True) or
+                          {"number": "—"})["number"]))
     lock = "" if ready else " disabled"
-    body = ('<h1>ثبت ردیف روزنامه</h1><div class="card">%s</div>'
-            % frm("/journal/save", [
-                datef("date", "تاریخ"),
-                txt("note", "شرح"),
-                sel("debit_account_id", "حساب بدهکار", account_options(), deb, True,
-                    extra='id="j-debit" data-plain="1"'),
-                sel("credit_account_id", "حساب بستانکار", account_options(), cred, True,
-                    extra='id="j-credit" data-plain="1"'),
-                txt("amount_afn", "مبلغ افغانی", "", False, "text", "", 'inputmode="decimal"'),
-                txt("amount_usd", "مبلغ دالری", "", False, "text", "", 'inputmode="decimal"'),
-                sel("contract_id", "قرارداد", con_opts, c.query.get("contract_id"), False,
-                    hint="فقط قراردادهای طرفین همین سند",
-                    extra='id="j-contract" data-plain="1"' + lock),
-                sel("invoice_id", "فاکتور", inv_opts, c.query.get("invoice_id"), False,
-                    hint="با انتخاب فاکتور، قراردادش خودکار پر می‌شود",
-                    extra='id="j-invoice" data-plain="1"' + lock),
-            ]))
-    js = """
+    return frm("/journal/save", [
+        datef("date", "تاریخ", row.get("date") and J.parse(row["date"])),
+        txt("note", "شرح", row.get("note", "")),
+        sel("debit_account_id", "حساب بدهکار", account_options(), deb, True, extra='id="j-debit"'),
+        sel("credit_account_id", "حساب بستانکار", account_options(), cred, True, extra='id="j-credit"'),
+        txt("amount_afn", "مبلغ افغانی", ("%g" % float(row.get("amount_afn") or 0)) if row else "",
+            False, "text", "", 'inputmode="decimal"'),
+        txt("amount_usd", "مبلغ دالری", ("%g" % float(row.get("amount_usd") or 0)) if row else "",
+            False, "text", "", 'inputmode="decimal"'),
+        sel("contract_id", "قرارداد", con_opts, row.get("contract_id"), False,
+            hint="فقط قراردادهای طرفین همین سند",
+            extra='id="j-contract"' + lock),
+        sel("invoice_id", "فاکتور", inv_opts, row.get("invoice_id"), False,
+            hint="با انتخاب فاکتور، قراردادش خودکار پر می‌شود",
+            extra='id="j-invoice"' + lock),
+    ], hidden={"id": row.get("id", "")})
+
+
+JOURNAL_JS = """
 <script>
 (function () {
   var deb = document.getElementById('j-debit'), cred = document.getElementById('j-credit');
   var con = document.getElementById('j-contract'), inv = document.getElementById('j-invoice');
   if (!deb || !cred || !con || !inv) return;
 
-  function fill(sel, items, keep) {
-    var cur = keep ? sel.value : '';
+  function fill(sel, items) {
+    var cur = sel.value;
     sel.innerHTML = '<option value="">—</option>';
     items.forEach(function (it) {
       var o = document.createElement('option');
@@ -3290,20 +3863,17 @@ def h_journal_new(c):
       sel.appendChild(o);
     });
     sel.value = items.some(function (i) { return String(i[0]) === String(cur); }) ? cur : '';
+    if (window.bkRefreshSelect) window.bkRefreshSelect(sel);
   }
 
   function lock(on) {
     con.disabled = on; inv.disabled = on;
+    if (window.bkRefreshSelect) { window.bkRefreshSelect(con); window.bkRefreshSelect(inv); }
   }
 
   function refresh() {
     var a = deb.value, b = cred.value;
-    if (!a || !b || a === b) {
-      lock(true);
-      fill(con, []); fill(inv, []);
-      con.disabled = inv.disabled = true;
-      return;
-    }
+    if (!a || !b || a === b) { fill(con, []); fill(inv, []); lock(true); return; }
     fetch('/api/journal/opts?debit=' + encodeURIComponent(a) + '&credit=' + encodeURIComponent(b))
       .then(function (r) { return r.json(); })
       .then(function (d) {
@@ -3318,7 +3888,7 @@ def h_journal_new(c):
     var o = inv.options[inv.selectedIndex];
     if (!o || !o.value) return;
     var cid = o.getAttribute('data-contract');
-    if (cid) con.value = cid;
+    if (cid) { con.value = cid; if (window.bkRefreshSelect) window.bkRefreshSelect(con); }
   }
 
   deb.addEventListener('change', refresh);
@@ -3326,8 +3896,45 @@ def h_journal_new(c):
   inv.addEventListener('change', pickContract);
   if (!con.disabled) refresh();
 })();
-</script>"""
-    return ("html", layout(c.user, "روزنامه جدید", body + js, "/journal"))
+</script>
+"""
+
+
+def h_journal_new(c):
+    r = need(c.user, "journal")
+    if r:
+        return r
+    body = '<h1>ثبت ردیف روزنامه</h1><div class="card">%s</div>' % journal_form()
+    return ("html", layout(c.user, "روزنامه جدید", body + JOURNAL_JS, "/journal"))
+
+
+def h_journal_edit(c, jid):
+    r = need(c.user, "journal")
+    if r:
+        return r
+    row = q("SELECT * FROM journal WHERE id=?", (int(jid),), one=True)
+    if not row:
+        return msg_ok(c, "/journal", "این ردیف روزنامه پیدا نشد.")
+    body = ('<h1>ویرایش ردیف روزنامه</h1>'
+            '<p class="mut">اگر فاکتور را عوض کنید، قرارداد هم از فاکتور گرفته می‌شود.</p>'
+            '<div class="card">%s</div>' % journal_form(dict(row)))
+    return ("html", layout(c.user, "ویرایش روزنامه", body + JOURNAL_JS, "/journal",
+                           crumbs=[("روزنامه", "/journal"), ("ویرایش", None)]))
+
+
+def h_journal_delete(c):
+    r = need(c.user, "journal")
+    if r:
+        return r
+    jid = c.gi("id")
+    back = c.g("back") or "/journal"
+    if not back.startswith("/") or back.startswith("//"):
+        back = "/journal"
+    row = q("SELECT * FROM journal WHERE id=?", (jid,), one=True)
+    if not row:
+        return msg_ok(c, back, "ردیف پیدا نشد.")
+    ex("DELETE FROM journal WHERE id=?", (jid,))
+    return msg_ok(c, back, "ردیف روزنامه حذف شد.")
 
 
 def h_api_journal_opts(c):
@@ -3356,9 +3963,17 @@ def h_journal_save(c):
         inv_row = q("SELECT contract_id FROM invoices WHERE id=?", (inv_id,), one=True)
         if inv_row and inv_row["contract_id"]:
             con_id = inv_row["contract_id"]
+    if c.gi("id"):
+        if not q("SELECT id FROM journal WHERE id=?", (c.gi("id"),), one=True):
+            return msg_ok(c, "/journal", "این ردیف پیدا نشد؛ تغییری ذخیره نشد.")
+        ex("""UPDATE journal SET date=?,note=?,debit_account_id=?,credit_account_id=?,amount_afn=?,
+              amount_usd=?,contract_id=?,invoice_id=? WHERE id=?""",
+           (d, c.g("note"), c.gi("debit_account_id"), c.gi("credit_account_id"),
+            c.gf("amount_afn"), c.gf("amount_usd"), con_id, inv_id, c.gi("id")))
+        return msg_ok(c, "/journal", "ردیف روزنامه ویرایش شد.")
     ex("""INSERT INTO journal(date,note,debit_account_id,credit_account_id,amount_afn,amount_usd,
           contract_id,invoice_id,created_by) VALUES(?,?,?,?,?,?,?,?,?)""",
-       (J.fmt(c.gj("date")), c.g("note"), c.gi("debit_account_id"), c.gi("credit_account_id"),
+       (d, c.g("note"), c.gi("debit_account_id"), c.gi("credit_account_id"),
         c.gf("amount_afn"), c.gf("amount_usd"), con_id, inv_id, c.user["id"]))
     return msg_ok(c, "/journal", "ردیف روزنامه ثبت شد.")
 
@@ -3450,6 +4065,51 @@ def h_reports(c):
     return ("html", layout(u, "گزارش‌ها", body, "/reports"))
 
 
+def invoice_desc(rid):
+    """شرح فاکتور برای گزارش‌ها: شماره + تعداد تانکر + تناژ + نوع جنس."""
+    inv = q("SELECT * FROM invoices WHERE id=?", (rid,), one=True)
+    if not inv:
+        return "—"
+    agg = q("""SELECT COUNT(*) c, COALESCE(SUM(product_weight),0) k FROM items
+               WHERE invoice_id=? AND COALESCE(deleted_at,'')=''""", (rid,), one=True)
+    prods = [r["name"] for r in q(
+        """SELECT DISTINCT p.name FROM items i JOIN products p ON p.id=i.product_id
+           WHERE i.invoice_id=? AND COALESCE(i.deleted_at,'')=''""", (rid,))]
+    return ('فاکتور %s <span class="mut" style="font-size:11.5px">— %s تانکر، %s کیلو%s</span>'
+            % (esc(inv["number"]), money(agg["c"]), money(agg["k"]),
+               ("، " + "، ".join(esc(p) for p in prods)) if prods else ""))
+
+
+def rep_date_window(c):
+    """بازه تاریخ گزارش‌ها: (از، تا، متن فیلتر)."""
+    fr = (c.query.get("from") or "").strip()
+    to = (c.query.get("to") or "").strip()
+    try:
+        fr = J.fmt(J.parse(fr)) if fr else ""
+    except Exception:
+        fr = ""
+    try:
+        to = J.fmt(J.parse(to)) if to else ""
+    except Exception:
+        to = ""
+    return fr, to, (fr or to)
+
+
+def rep_date_bar(c, extra_hidden=""):
+    fr = (c.query.get("from") or "").strip()
+    to = (c.query.get("to") or "").strip()
+    keep = "".join('<input type="hidden" name="%s" value="%s">'
+                   % (k, esc(v)) for k, v in c.query.items() if k not in ("from", "to", "msg", "xlsx", "print"))
+    return ('<form method="get" class="actions" style="margin:0 0 8px">%s%s'
+            '<span class="mut">از تاریخ</span>'
+            '<input name="from" value="%s" placeholder="1405/01/01" style="width:115px" inputmode="numeric" autocomplete="off">'
+            '<span class="mut">تا تاریخ</span>'
+            '<input name="to" value="%s" placeholder="1405/12/29" style="width:115px" inputmode="numeric" autocomplete="off">'
+            '<button class="btn sm">اعمال تاریخ</button>'
+            '<span class="mut" style="font-size:11.5px">خالی = بدون محدودیت تاریخ</span></form>'
+            % (keep, extra_hidden, esc(fr), esc(to)))
+
+
 def h_rep_contract(c):
     u = c.user
     if not u:
@@ -3463,12 +4123,19 @@ def h_rep_contract(c):
     if not con:
         return ("html", layout(u, "گزارش قرارداد", '<div class="err">قراردادی موجود نیست.</div>'))
     party = con["party_account_id"]
+    r_from, r_to, has_win = rep_date_window(c)
     rows = []
     for r in q("SELECT * FROM invoices WHERE contract_id=? ORDER BY date", (cid,)):
+        if has_win and not (r_from <= r["date"] <= r_to if r_from and r_to else
+                           (r["date"] >= r_from if r_from else r["date"] <= r_to)):
+            continue
         rows.append((J.key(J.parse(r["date"])), r["date"],
-                     'فاکتور %s' % esc(r["number"]), acc_name(party),
+                     invoice_desc(r["id"]), acc_name(party),
                      r["total_afn_customer"], r["total_usd_customer"], 0, 0))
     for r in q("SELECT * FROM journal WHERE contract_id=?", (cid,)):
+        if has_win and not (r_from <= r["date"] <= r_to if r_from and r_to else
+                           (r["date"] >= r_from if r_from else r["date"] <= r_to)):
+            continue
         if r["credit_account_id"] == party:
             rows.append((J.key(J.parse(r["date"])), r["date"], 'دریافتی: %s' % esc(r["note"] or ""),
                          acc_name(r["debit_account_id"]), 0, 0, r["amount_afn"], r["amount_usd"]))
@@ -3491,16 +4158,20 @@ def h_rep_contract(c):
             % (esc(con["name"]),
                "".join('<option value="%d"%s>%s</option>' % (i, " selected" if i == cid else "", esc(n))
                        for i, n in opts))
-            + rows_to_table(out, [("date", "تاریخ"), ("t", "شرح"), ("p", "طرف حساب"),
+            + rep_date_bar(c)
+            + rows_to_table(out, [("date", "تاریخ"), ("t", "شرح", "", True), ("p", "طرف حساب"),
                                   ("da", "بدهکار افغانی", "num"), ("du", "بدهکار دالری", "num"),
                                   ("ca", "بستانکار افغانی", "num"), ("cu", "بستانکار دالری", "num"),
                                   ("bal", "مانده", "num")])
             + '<div class="grid" style="margin-top:14px">'
               '<div class="kpi"><span class="mut">مجموع بدهی افغانی</span><b>%s</b></div>'
               '<div class="kpi"><span class="mut">مجموع دریافتی افغانی</span><b>%s</b></div>'
+              '<div class="kpi"><span class="mut">مجموع بدهی دالری</span><b>%s</b></div>'
+              '<div class="kpi"><span class="mut">مجموع دریافتی دالری</span><b>%s</b></div>'
               '<div class="kpi" style="border-color:#0d6b7a"><span class="mut">مانده نهایی افغانی</span><b>%s</b></div>'
               '<div class="kpi" style="border-color:#0d6b7a"><span class="mut">مانده نهایی دالری</span><b>%s</b></div>'
-              '</div>' % (money(tot_d_a), money(tot_c_a), money(bal_a), money(bal_u)))
+              '</div>' % (money(tot_d_a), money(tot_c_a), money(tot_d_u), money(tot_c_u),
+                          money(bal_a), money(bal_u)))
     return ("html", layout(u, "گزارش قرارداد", body, "/reports", p=bool(c.query.get("print"))))
 
 
@@ -3516,42 +4187,74 @@ def h_rep_account(c):
     acc = q("SELECT * FROM accounts WHERE id=?", (aid,), one=True)
     if not acc:
         return ("html", layout(u, "گزارش حساب", '<div class="err">حسابی موجود نیست.</div>'))
-    rows = []
+    r_from, r_to, has_win = rep_date_window(c)
+
+    def in_win(d):
+        if not has_win:
+            return True
+        if r_from and r_to:
+            return r_from <= d <= r_to
+        return d >= r_from if r_from else d <= r_to
+
+    # هر رویداد: (کلید تاریخ، تاریخ، شرح، بدهکار افغانی، بدهکار دالری، بستانکار افغانی، بستانکار دالری)
+    ev = []
     for r in q("""SELECT i.* FROM invoices i JOIN contracts ct ON ct.id=i.contract_id
                   WHERE ct.party_account_id=? ORDER BY i.date""", (aid,)):
-        rows.append((J.key(J.parse(r["date"])), r["date"], 'فاکتور %s' % esc(r["number"]), "بدهکار",
-                     r["total_afn_customer"], r["total_usd_customer"]))
+        if not in_win(r["date"]):
+            continue
+        ev.append((J.key(J.parse(r["date"])), r["date"], invoice_desc(r["id"]),
+                   float(r["total_afn_customer"] or 0), float(r["total_usd_customer"] or 0), 0.0, 0.0))
     for r in q("SELECT * FROM invoices WHERE producer_account_id=? ORDER BY date", (aid,)):
-        rows.append((J.key(J.parse(r["date"])), r["date"], 'فاکتور %s (محصول‌کننده)' % esc(r["number"]), "بستانکار",
-                     r["total_afn_producer"], r["total_usd_producer"]))
-    for r in q("""SELECT * FROM journal WHERE debit_account_id=? OR credit_account_id=?""", (aid, aid)):
+        if not in_win(r["date"]):
+            continue
+        ev.append((J.key(J.parse(r["date"])), r["date"],
+                   invoice_desc(r["id"]) + ' <span class="pill">محصول‌کننده</span>',
+                   0.0, 0.0, float(r["total_afn_producer"] or 0), float(r["total_usd_producer"] or 0)))
+    for r in q("SELECT * FROM journal WHERE debit_account_id=? OR credit_account_id=?", (aid, aid)):
+        if not in_win(r["date"]):
+            continue
         d = r["debit_account_id"] == aid
-        rows.append((J.key(J.parse(r["date"])), r["date"],
-                     '%s: %s' % ("دریافت/بدهکار" if d else "پرداخت/بستانکار", esc(r["note"] or "")),
-                     "بدهکار" if d else "بستانکار",
-                     r["amount_afn"] if d else -r["amount_afn"],
-                     r["amount_usd"] if d else -r["amount_usd"]))
-    rows.sort(key=lambda x: x[0])
-    out, bal_a, bal_u = [], 0, 0
-    for _, d, t, kind, a, usd in rows:
-        bal_a += a
-        bal_u += usd
-        out.append(dict(date=d, t=t, kind=kind, a=money(abs(a)), u=money(abs(usd)),
+        note = esc(r["note"] or "")
+        if r["invoice_id"]:
+            note = "%s — %s" % (note, invoice_desc(r["invoice_id"]))
+        a, usd = float(r["amount_afn"] or 0), float(r["amount_usd"] or 0)
+        ev.append((J.key(J.parse(r["date"])), r["date"],
+                   "%s: %s" % ("بدهکار" if d else "بستانکار", note),
+                   a if d else 0.0, usd if d else 0.0, 0.0 if d else a, 0.0 if d else usd))
+    ev.sort(key=lambda x: x[0])
+    out, bal_a, bal_u = [], 0.0, 0.0
+    t_da = t_du = t_ca = t_cu = 0.0
+    for _, d, t, da, du, ca, cu in ev:
+        bal_a += da - ca
+        bal_u += du - cu
+        t_da += da; t_du += du; t_ca += ca; t_cu += cu
+        out.append(dict(date=d, t=t,
+                        da=money(da) if da else "—", du=money(du) if du else "—",
+                        ca=money(ca) if ca else "—", cu=money(cu) if cu else "—",
                         bal="%s / %s" % (money(bal_a), money(bal_u))))
-    body = ('<h1>گزارش حساب «%s» <span class="pill">%s</span></h1>'
+    body = (('<h1>گزارش حساب «%s» <span class="pill">%s</span></h1>'
             '<div class="card"><form method="get" class="actions">'
             '<select name="account_id" style="width:auto" onchange="this.form.submit()">%s</select>'
-            '<noscript><button class="btn">نمایش</button></noscript></form></div>'
+            '<noscript><button class="btn">نمایش</button></noscript>'
+            '<span class="mut" style="font-size:11.5px">با انتخاب حساب، گزارش همان لحظه نمایش داده می‌شود.</span>'
+            '</form></div>'
             % (esc(acc["name"]), esc(ACC_TYPE.get(acc["type"], acc["type"])),
                "".join('<option value="%d"%s>%s</option>' % (i, " selected" if i == aid else "", esc(n))
-                       for i, n in opts))
-            + rows_to_table(out, [("date", "تاریخ"), ("t", "شرح"), ("kind", "نوع"),
-                                  ("a", "مبلغ افغانی", "num"), ("u", "مبلغ دالری", "num"),
-                                  ("bal", "مانده", "num")])
+                       for i, n in opts)))
+            + rep_date_bar(c)
+            + rows_to_table(out, [("date", "تاریخ"), ("t", "شرح", "", True),
+                                  ("da", "بدهکار افغانی", "num"), ("du", "بدهکار دالری", "num"),
+                                  ("ca", "بستانکار افغانی", "num"), ("cu", "بستانکار دالری", "num"),
+                                  ("bal", "مانده", "num")],
+                            empty="در این بازه گردشی نیست.")
             + '<div class="grid" style="margin-top:14px">'
-              '<div class="kpi"><span class="mut">مانده افغانی</span><b>%s</b></div>'
-              '<div class="kpi"><span class="mut">مانده دالری</span><b>%s</b></div></div>'
-              % (money(bal_a), money(bal_u)))
+              '<div class="kpi"><span class="mut">مجموع بدهی افغانی</span><b>%s</b></div>'
+              '<div class="kpi"><span class="mut">مجموع دریافتی افغانی</span><b>%s</b></div>'
+              '<div class="kpi"><span class="mut">مجموع بدهی دالری</span><b>%s</b></div>'
+              '<div class="kpi"><span class="mut">مجموع دریافتی دالری</span><b>%s</b></div>'
+              '<div class="kpi" style="border-color:#0d6b7a"><span class="mut">مانده نهایی افغانی</span><b>%s</b></div>'
+              '<div class="kpi" style="border-color:#0d6b7a"><span class="mut">مانده نهایی دالری</span><b>%s</b></div>'
+              '</div>' % (money(t_da), money(t_ca), money(t_du), money(t_cu), money(bal_a), money(bal_u)))
     return ("html", layout(u, "گزارش حساب", body, "/reports", p=bool(c.query.get("print"))))
 
 
@@ -3965,6 +4668,28 @@ def sheet_rows(raw, filename=""):
     return [row for row in csv.reader(io.StringIO(raw.decode("utf-8-sig", "replace")))]
 
 
+def xlsx_rows(header, rows, widths=None, title="Sheet1"):
+    """اکسل با سربرگ رنگی و چند سطر داده."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = title[:30]
+    ws.sheet_view.rightToLeft = True
+    ws.append(list(header))
+    for r in rows:
+        ws.append(list(r))
+    fill = PatternFill("solid", start_color="0D6B7A", end_color="0D6B7A")
+    for i, cell in enumerate(ws[1], start=1):
+        cell.font = Font(bold=True, color="FFFFFF", size=10)
+        cell.fill = fill
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.column_dimensions[get_column_letter(i)].width = (widths[i - 1] if widths and i <= len(widths) else 16)
+    ws.row_dimensions[1].height = 28
+    ws.freeze_panes = "A2"
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 def xlsx_bytes(header, sample, widths=None, title="Sheet1"):
     """ساخت فایل اکسل با سربرگ رنگی و راست‌به‌چپ."""
     import openpyxl
@@ -4220,6 +4945,10 @@ def import_cost_map():
                 m[base + " " + norm_key(suf)] = (ct, side)
         else:
             m[base] = (ct, side)
+            # ستون «X (محصول‌کننده)» حتی برای هزینه‌هایی که ذاتاً سمت مشتری‌اند
+            # (مثل ف.م.ن ۶۰ پول و ۲۰ پول) اگر در فایل باشد، سمت محصول‌کننده ثبت می‌شود
+            for suf in ("محصول‌کننده", "سمت محصول‌کننده", "محصول کننده"):
+                m.setdefault(base + " " + norm_key(suf), (ct, "producer"))
     return m
 
 
@@ -4288,7 +5017,8 @@ def h_items_import(c):
             'برای همان فایل «ستون‌های خالی خودکار محاسبه شوند» را انتخاب کنید. فقط وقتی فایل هیچ ستون هزینه‌ای '
             'نداشته باشد، هزینه‌ها خودکار محاسبه می‌شوند. اگر «شماره_بارنامه» از قبل موجود باشد، '
             'همان تانکر <b>به‌روزرسانی</b> می‌شود (تانکر تکراری ساخته نمی‌شود).</p>'
-            '<div class="actions"><a class="btn gray" href="/items/template.xlsx">دانلود قالب اکسل (با هزینه‌ها)</a>'
+            '<div class="actions"><a class="btn" href="/items/import/sample.xlsx">فایل نمونه (با داده)</a>'
+            '<a class="btn gray" href="/items/template.xlsx">قالب اکسل (با هزینه‌ها)</a>'
             '<a class="btn gray" href="/items/template.csv">قالب CSV</a></div>'
             '<form method="post" action="/items/import" enctype="multipart/form-data">'
             '<div class="f"><label>فایل اکسل (xlsx) یا CSV</label>'
@@ -4364,6 +5094,7 @@ def parse_import_rows(rows):
         rec["plate"] = (vals.get("plate") or "").strip()
         rec["waybill_no"] = (vals.get("waybill_no") or "").strip()
         rec["driver"] = vals.get("driver_name", "")
+        rec["owner"] = vals.get("cargo_owner", "")
         rec["wbw"] = fnum(vals.get("waybill_weight", "0"))
         rec["pw"] = fnum(vals.get("product_weight", "0"))
         if not rec["plate"]:
@@ -4469,8 +5200,10 @@ def h_items_import_post(c):
         return msg_ok(c, "/items/import", "هیچ سطری در فایل پیدا نشد.")
     ex("DELETE FROM import_batches WHERE created_at < datetime('now','-1 day')")
     token = secrets.token_hex(10)
+    pin = c.gi("pin_invoice") or None      # ورود داخل یک فاکتور مشخص
+    payload = {"rows": parsed, "pin": pin} if pin else parsed
     ex("INSERT INTO import_batches(token,kind,payload) VALUES(?,?,?)",
-       (token, "items", json.dumps(parsed, ensure_ascii=False)))
+       (token, "items", json.dumps(payload, ensure_ascii=False)))
     return ("redirect", "/items/import/preview?t=" + token)
 
 
@@ -4485,7 +5218,10 @@ def h_items_import_preview(c):
         return ("html", layout(c.user, "پیش‌نمایش",
                               '<div class="err">این فایل منقضی شده یا پیدا نشد؛ لطفاً دوباره بارگذاری کنید.</div>'
                               '<div class="actions"><a class="btn" href="/items/import">بارگذاری دوباره</a></div>'))
-    rows = json.loads(b["payload"])
+    pay = json.loads(b["payload"])
+    rows = pay["rows"] if isinstance(pay, dict) else pay
+    pin = (pay.get("pin") if isinstance(pay, dict) else None) or 0
+    back_url = "/invoices/%d" % pin if pin else "/items"
     n_ok = sum(1 for x in rows if not x["errors"])
     n_bad = len(rows) - n_ok
     n_upd = sum(1 for x in rows if not x["errors"] and x["exists"])
@@ -4501,6 +5237,7 @@ def h_items_import_preview(c):
                 % (i, " checked" if good else "", "" if good else " disabled"),
             line=x["line"], date=esc(x["date"] or "—"), wb=esc(x["waybill_no"] or "—"),
             pl=esc(x["plate"] or "—"), drv=esc(x["driver"] or "—"),
+            own=esc(x.get("owner") or "—"),
             w=money(x["wbw"]), pw=money(x["pw"]), cells=x["n_cells"],
             st=st + ("" if good else '<div class="mut" style="font-size:11.5px">%s</div>'
                      % esc("، ".join(x["errors"])))))
@@ -4508,6 +5245,10 @@ def h_items_import_preview(c):
             % ("ok" if n_ok else "err", money(len(rows)), n_ok,
                ("، %d سطر برای تانکرهای موجود (به‌روزرسانی می‌شوند)" % n_upd) if n_upd else "",
                ("، %d سطر رد شد (بدون پلاک/وزن یا تاریخ نادرست)" % n_bad) if n_bad else ""))
+    if pin:
+        head += ('<div class="ok">این سطرها در فاکتور %s ثبت می‌شوند.</div>'
+                 % esc((q("SELECT number FROM invoices WHERE id=?", (pin,), one=True) or
+                        {"number": str(pin)})["number"]))
     body = ('<h1>پیش‌نمایش ورود گروهی تانکرها</h1><div class="card">' + head +
             '<p class="mut">هیچ چیزی هنوز ثبت نشده است. سطرهایی را که نمی‌خواهید وارد کنید، تیک‌شان را بردارید '
             'و بعد «ورود» را بزنید. سطرهای ناقص (بدون پلاک یا وزن یا با تاریخ نادرست) خودکار غیرفعال‌اند. '
@@ -4515,6 +5256,7 @@ def h_items_import_preview(c):
             'محاسبه خودکار پر شوند، تیک «ستون‌های خالی خودکار محاسبه شوند» را بزنید.</p>'
             '<form id="imp" method="post" action="/items/import/commit" class="actions bulkbar">'
             '<input type="hidden" name="token" value="%s">'
+            '<input type="hidden" name="back" value="%s">'
             '<button type="button" class="btn gray sm" onclick="return bkCheckAll(\'imp\', true)">انتخاب همه</button>'
             '<button type="button" class="btn gray sm" onclick="return bkCheckAll(\'imp\', false)">هیچ‌کدام</button>'
             '<span class="pill" data-count="imp" data-count-form="imp">…</span>'
@@ -4523,11 +5265,10 @@ def h_items_import_preview(c):
             'ستون‌های خالی خودکار محاسبه شوند</label>'
             '<button class="btn">ورود تانکرهای انتخاب‌شده</button>'
             '<a class="btn gray" href="/items/import">فایل دیگر</a>'
-            '<a class="btn gray" href="/items">انصراف</a></form>'
-            % (esc(token),
-               ) + rows_to_table(tbl, [("chk", "", "", True), ("line", "سطر", "", True),
+            '<a class="btn gray" href="%s">انصراف</a></form>'
+            % (esc(token), esc(back_url), esc(back_url)) + rows_to_table(tbl, [("chk", "", "", True), ("line", "سطر", "", True),
                                        ("date", "تاریخ"), ("wb", "بارنامه"), ("pl", "ترانزیت"),
-                                       ("drv", "راننده"), ("w", "وزن بارنامه", "num"),
+                                       ("drv", "راننده"), ("own", "مالک بار"), ("w", "وزن بارنامه", "num"),
                                        ("pw", "وزن محصولی", "num"), ("cells", "خانه هزینه", "num"),
                                        ("st", "وضعیت", "", True)]) + "</div>")
     return ("html", layout(c.user, "پیش‌نمایش ورود گروهی", body, "/items",
@@ -4544,7 +5285,13 @@ def h_items_import_commit(c):
     b = q("SELECT * FROM import_batches WHERE token=?", (token,), one=True)
     if not b:
         return msg_ok(c, "/items/import", "این فایل منقضی شد؛ دوباره بارگذاری کنید.")
-    rows = json.loads(b["payload"])
+    pay = json.loads(b["payload"])
+    pin = (pay.get("pin") if isinstance(pay, dict) else None) or 0
+    rows = pay["rows"] if isinstance(pay, dict) else pay
+    pin_number = ""
+    if pin:
+        _pi = q("SELECT number FROM invoices WHERE id=?", (pin,), one=True)
+        pin_number = _pi["number"] if _pi else ""
     sel = [int(x) for x in c.form.get("sel", "").split(",") if x.strip().isdigit()]
     if not sel:
         return msg_ok(c, "/items/import/preview?t=" + token, "هیچ سطری انتخاب نشده بود.")
@@ -4555,6 +5302,9 @@ def h_items_import_commit(c):
         if idx < 0 or idx >= len(rows):
             continue
         rec = dict(rows[idx])
+        if pin_number:                     # همه سطرها به همین فاکتور وصل می‌شوند
+            rec["vals"] = dict(rec["vals"])
+            rec["vals"]["invoice"] = pin_number
         if autofill:
             rec["cost_mode"] = False          # ستون‌های خالی با محاسبه خودکار پر شوند
         if rec["errors"]:
@@ -4574,6 +5324,11 @@ def h_items_import_commit(c):
     for inv_id in touched:
         calc.recalc_invoice(inv_id)
     ex("DELETE FROM import_batches WHERE token=?", (token,))
+    if pin:
+        calc.recalc_invoice(pin)
+        return msg_ok(c, "/invoices/%d" % pin,
+                      "ورود انجام شد: %d تانکر جدید، %d به‌روزرسانی، %d خانه هزینه/مشخصات در فاکتور %s ثبت شد%s."
+                      % (n_new, n_upd, n_cells, pin_number, ("، %d سطر رد شد" % n_err) if n_err else ""))
     return msg_ok(c, "/items", "ورود انجام شد: %d تانکر جدید، %d به‌روزرسانی، %d خانه هزینه/مشخصات ثبت شد%s. "
                              "ستون‌های خالی: %s."
                   % (n_new, n_upd, n_cells, ("، %d سطر رد شد" % n_err) if n_err else "",
@@ -5507,6 +6262,18 @@ ROUTES = [
     ("GET", r"^/api/journal/opts$", h_api_journal_opts),
     ("POST", r"^/invoices/delete$", h_invoice_delete),
     ("POST", r"^/journal/save$", h_journal_save),
+    ("GET", r"^/journal/xlsx$", h_journal_xlsx),
+    ("GET", r"^/items/search$", h_items_search),
+    ("GET", r"^/items/xlsx$", h_items_xlsx),
+    ("POST", r"^/items/xlsx$", h_items_xlsx),
+    ("GET", r"^/items/import/sample\.xlsx$", h_items_import_sample),
+    ("GET", r"^/invoices/(\d+)/xlsx$", h_invoice_xlsx),
+    ("GET", r"^/invoices/(\d+)/import$", h_invoice_import_page),
+    ("POST", r"^/invoices/(\d+)/import$", h_invoice_import_post),
+    ("GET", r"^/invoices/(\d+)/import/sample\.xlsx$", h_invoice_import_sample_file),
+    ("GET", r"^/invoices/(\d+)/import/template\.xlsx$", h_invoice_import_template_file),
+    ("GET", r"^/journal/edit/(\d+)$", h_journal_edit),
+    ("POST", r"^/journal/delete$", h_journal_delete),
     ("GET", r"^/oil$", h_oil), ("POST", r"^/oil/save$", h_oil_save),
     ("GET", r"^/rates$", h_rates), ("POST", r"^/rates/save$", h_rates_save),
     ("GET", r"^/reports$", h_reports), ("GET", r"^/reports/contract$", h_rep_contract),
