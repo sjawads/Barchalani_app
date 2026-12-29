@@ -488,6 +488,19 @@ def main():
     ex("UPDATE items SET invoice_id=NULL WHERE id=?", (iid,))
     ex("DELETE FROM invoices WHERE id=?", (inv15,))
 
+    # آیکن SVG کلیدها
+    check("برای کلیدهای اصلی آیکن مشخص می‌شود",
+          server.icon_for("ویرایش") == "edit" and server.icon_for("حذف") == "trash"
+          and server.icon_for("بازمحاسبه") == "refresh" and server.icon_for("چاپ / PDF فاکتور") == "printer"
+          and server.icon_for("جستجو") == "search")
+    _h = server.decorate_buttons('<div class="actions"><a class="btn red" href="/x">حذف فاکتور</a>'
+                                 '<button class="btn gray sm">ویرایش</button>'
+                                 '<button class="btn">بازگشت</button></div>')
+    check("کلیدها آیکن SVG می‌گیرند و متنشان حفظ می‌شود",
+          _h.count('class="bi"') == 3 and 'حذف فاکتور' in _h and '<svg' in _h)
+    check("کلید ناشناخته بدون آیکن می‌ماند", 'class="bi"' not in server.decorate_buttons(
+        '<button class="btn">کلید دلخواه</button>'))
+
     print()
     if fails:
         print("ناموفق: %d تست" % len(fails))

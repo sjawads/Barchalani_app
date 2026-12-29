@@ -136,10 +136,14 @@ tfoot td{font-weight:700;background:#f1f5f9}
 .num{font-variant-numeric:tabular-nums;direction:ltr;text-align:right;white-space:nowrap;letter-spacing:.1px}
 /* ستون‌های عددی هم‌راستا با عنوان ستون (راست) تا مبلغ درست زیر سربرگ بنشیند */
 th.num,td.num{text-align:right}
-.btn{display:inline-block;background:var(--acc);color:#fff;border:0;border-radius:9px;padding:8px 15px;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit;transition:background .15s,box-shadow .15s;box-shadow:0 1px 2px #0f172a1a}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:var(--acc);color:#fff;border:1px solid transparent;border-radius:9px;padding:8px 14px;font-size:13px;font-weight:500;line-height:1.2;cursor:pointer;font-family:inherit;white-space:nowrap;transition:background .15s,box-shadow .15s,border-color .15s;box-shadow:0 1px 2px #0f172a1a}
 .btn:active{transform:translateY(1px)}
 .btn:hover{background:var(--acc2);text-decoration:none;color:#fff}
-.btn.gray{background:#64748b}.btn.red{background:var(--bad)}.btn.sm{padding:4px 9px;font-size:12px}
+.btn.gray{background:#64748b}.btn.red{background:var(--bad)}
+.btn.gray{background:#f1f5f9;color:#334155;border-color:#cbd5e1;box-shadow:0 1px 2px #0f172a0f}
+.btn.gray:hover{background:#e2e8f0;color:#0f172a}
+.btn.red{box-shadow:0 1px 3px #b91c1c33}
+.btn.sm{padding:4px 9px;font-size:12px;gap:5px}
 input,select,textarea{font-family:inherit;font-size:13.2px;padding:8px 10px;border:1px solid #cbd5e1;border-radius:9px;width:100%;background:#fff;transition:border-color .15s,box-shadow .15s}
 input:focus,select:focus,textarea:focus{outline:0;border-color:var(--acc);box-shadow:0 0 0 3px #0d6b7a1f}
 label{display:block;font-size:12.2px;font-weight:500;color:#475569;margin-bottom:5px}
@@ -172,6 +176,17 @@ label{display:block;font-size:12.2px;font-weight:500;color:#475569;margin-bottom
 .ss-btn .car{flex:0 0 auto;width:0;height:0;border-left:4px solid transparent;
   border-right:4px solid transparent;border-top:5px solid #64748b;margin-top:2px}
 .ss-btn:disabled{background:#f1f5f9;color:#94a3b8;cursor:not-allowed}
+/* ---------- کلیدها و آیکن‌ها ---------- */
+.btn .bi{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;
+  width:15px;height:15px;opacity:.95}
+.btn .bi svg{width:15px;height:15px;display:block}
+.btn .bt{display:inline-block}
+.btn.sm .bi,.btn.sm .bi svg{width:13px;height:13px}
+.btn:hover .bi{opacity:1}
+.btn:focus-visible{outline:2px solid #0d6b7a;outline-offset:2px}
+/* فاصله بیشتر بین کلید خطرناک و بقیه، تا اشتباهی زده نشود */
+.actions > .btn.red,.toolbar > .btn.red{margin-inline-start:8px}
+.actions form + form .btn{margin-inline-start:2px}
 .ss-pop{position:fixed;z-index:9999;display:none;flex-direction:column;gap:6px;background:#fff;
   border:1px solid #cbd5e1;border-radius:12px;box-shadow:0 14px 34px #0f172a2e;padding:8px}
 .ss-pop.open{display:flex}
@@ -783,6 +798,139 @@ def static_file(rel):
         return ctype, f.read()
 
 
+
+# ---------------- آیکن‌های SVG کلیدها ----------------
+# هر آیکن: مسیرهای SVG با stroke (بدون fill) تا با رنگ کلید هم‌رنگ شود
+ICONS = {
+    "plus":      '<path d="M12 5v14M5 12h14"/>',
+    "edit":      '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/>',
+    "trash":     '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/>'
+                 '<path d="M10 11v5M14 11v5"/>',
+    "refresh":   '<path d="M20.5 12a8.5 8.5 0 1 1-2.6-6.1"/><path d="M21 3v6h-6"/>',
+    "printer":   '<path d="M6 9V3h12v6"/><path d="M6 18H4v-7h16v7h-2"/><path d="M6 14h12v7H6z"/>',
+    "table":     '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10M15 10v10"/>',
+    "download":  '<path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 21h16"/>',
+    "upload":    '<path d="M12 21V9"/><path d="M7 13l5-5 5 5"/><path d="M4 3h16"/>',
+    "check":     '<path d="M20 6.5 9.5 17 4 11.5"/>',
+    "x":         '<path d="M18 6 6 18M6 6l12 12"/>',
+    "back":      '<path d="M20 12H4"/><path d="M10 6l-6 6 6 6"/>',
+    "search":    '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/>',
+    "eye":       '<path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+    "lock":      '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    "unlock":    '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7-2.6"/>',
+    "minus":     '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
+    "undo":      '<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3 3v6h6"/>',
+    "play":      '<path d="M7 4l13 8-13 8V4z"/>',
+    "filter":    '<path d="M3 5h18M6 12h12M10 19h4"/>',
+    "user":      '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+    "gear":      '<circle cx="12" cy="12" r="3.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3'
+                 'M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
+    "receipt":   '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3z"/><path d="M9 8h6M9 12h6M9 16h3"/>',
+    "doc":       '<path d="M6 3h8l4 4v14H6V3z"/><path d="M14 3v4h4"/><path d="M9 13h6M9 17h6"/>',
+    "calculator": '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8"/>'
+                  '<path d="M8 12h1M12 12h1M16 12h.01M8 16h1M12 16h1M16 16h.01"/>',
+    "exchange":  '<path d="M7 4 3 8l4 4"/><path d="M3 8h13"/><path d="M17 20l4-4-4-4"/><path d="M21 16H8"/>',
+    "calendar":  '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+    "chart":     '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+    "coins":     '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/>'
+                 '<path d="M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>',
+    "truck":     '<path d="M3 7h11v9H3z"/><path d="M14 10h3.5l3.5 3.5V16h-7"/><circle cx="7" cy="18" r="2"/>'
+                 '<circle cx="17" cy="18" r="2"/>',
+    "ban":       '<circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/>',
+    "copy":      '<rect x="9" y="9" width="11" height="12" rx="2"/><path d="M5 15H4V4h11v1"/>',
+    "selectall": '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/>'
+                 '<rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+    "move":      '<path d="M4 12h16"/><path d="M14 6l6 6-6 6"/>',
+    "logout":    '<path d="M14 4h-8v16h8"/><path d="M10 12h11"/><path d="M18 8l4 4-4 4"/>',
+    "info":      '<circle cx="12" cy="12" r="9"/><path d="M12 8h.01M12 11v6"/>',
+    "home":      '<path d="M3 11l9-8 9 8"/><path d="M6 10v10h12V10"/>',
+}
+
+# قواعد انتخاب آیکن بر اساس متن کلید (первый مطابق، برنده است)
+BUTTON_ICON_RULES = [
+    (("حذف فیلتر", "حذف محدودیت"), "x"),
+    (("حذف همیشگی", "حذف"), "trash"),
+    (("ویرایش",), "edit"),
+    (("بازمحاسبه", "بازمحاسبه خودکار", "محاسبه"), "refresh"),
+    (("چاپ", "pdf"), "printer"),
+    (("جستجو",), "search"),
+    (("ورود گروهی", "بارگذاری", "آپلود"), "upload"),
+    (("اکسل", "xlsx"), "table"),
+    (("دانلود", "قالب", "نمونه"), "download"),
+    (("ثبت دریافتی", "دریافتی", "رسید"), "coins"),
+    (("ذخیره",), "check"),
+    (("افزودن", "جدید", "ایجاد", "＋", "ثبت تانکر", "ثبت ردیف", "ثبت مصرف", "ساخت"), "plus"),
+    (("ثبت", "تایید", "تأیید"), "check"),
+    (("انصراف", "لغو"), "x"),
+    (("بازگشت", "برگشت"), "back"),
+    (("نمایش", "دیدن", "مشاهده"), "eye"),
+    (("بستن فاکتور", "بستن قرارداد", "بستن"), "lock"),
+    (("بازکردن", "باز کردن"), "unlock"),
+    (("برداشتن", "جدا کردن"), "minus"),
+    (("بازگرداندن", "بازگردان", "برگردان"), "undo"),
+    (("اجرا",), "play"),
+    (("فیلتر",), "filter"),
+    (("کاربر",), "user"),
+    (("تنظیمات",), "gear"),
+    (("فاکتور", "دریافتی"), "receipt"),
+    (("قرارداد",), "doc"),
+    (("گزارش",), "chart"),
+    (("نرخ ارز", "نرخ", "تبدیل"), "exchange"),
+    (("تاریخ", "امروز"), "calendar"),
+    (("انتخاب همه",), "selectall"),
+    (("هیچ‌کدام", "هیچ کدام"), "ban"),
+    (("انتقال", "سطل بازیافت"), "move"),
+    (("صفر کردن", "صفر"), "ban"),
+    (("کپی",), "copy"),
+    (("خروج",), "logout"),
+    (("حساب", "مانده"), "coins"),
+    (("تانکر", "ترانشیپ"), "truck"),
+    (("استفاده", "راهنما"), "info"),
+]
+
+
+def _icon_svg(name):
+    """آیکن SVG به‌صورت رشته (کوچک، هم‌رنگ متن)."""
+    body = ICONS.get(name)
+    if not body:
+        return ""
+    return ('<span class="bi" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" '
+            'stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+            'stroke-linejoin="round">%s</svg></span>' % body)
+
+
+def icon_for(text):
+    """آیکن مناسب برای متن یک کلید."""
+    t = (text or "").replace("\u200c", " ").replace("‌", " ").strip().lower()
+    t = " ".join(t.split())
+    for keys, name in BUTTON_ICON_RULES:
+        for k in keys:
+            if k.replace("\u200c", " ").lower() in t:
+                return name
+    return ""
+
+
+BTN_RE = re.compile(r'<(button|a)\b([^>]*\bclass="[^"]*\bbtn\b[^"]*"[^>]*)>([^<>]{1,48})</\1>',
+                    re.UNICODE)
+
+
+def decorate_buttons(html):
+    """کنار متن هر کلید، آیکن SVG مرتبط را می‌گذارد (یک‌بار در هر رندر)."""
+    if not html or 'class="bi"' in html:
+        return html
+
+    def rep(m):
+        tag, attrs, text = m.group(1), m.group(2), m.group(3)
+        if 'class="bi"' in attrs:
+            return m.group(0)
+        name = icon_for(text)
+        if not name:
+            return m.group(0)
+        return '<%s%s>%s<span class="bt">%s</span></%s>' % (tag, attrs, _icon_svg(name), text, tag)
+
+    return BTN_RE.sub(rep, html)
+
+
 def layout(user, title, body, active=None, msg=None, err=None, p=False, crumbs=None):
     if user:
         links = "".join(
@@ -811,6 +959,7 @@ def layout(user, title, body, active=None, msg=None, err=None, p=False, crumbs=N
                 parts.append('<span class="sep">›</span>')
         body = ('<nav class="crumbs">%s<a class="back" href="#" onclick="history.back();return false">'
                 '→ بازگشت</a></nav>' % "".join(parts)) + body
+    body = decorate_buttons(body)      # آیکن SVG کنار متن کلیدها
     msgs = ""
     if err:
         msgs += '<div class="err">%s</div>' % esc(err)
@@ -2614,7 +2763,7 @@ def h_items(c):
                      '<input type="hidden" name="trash" value="0"><input type="hidden" name="back" value="%s">'
                      '<input type="hidden" name="invoice_id" value="%s"><input type="hidden" name="free" value="%d">'
                      '<input type="hidden" name="from" value="%s"><input type="hidden" name="to" value="%s">'
-                     '<button class="btn gray sm">انتقال همه به سطل بازیافت</button>'
+                     '<button class="btn red sm">انتقال همه به سطل بازیافت</button>'
                      '<span class="mut">از «سطل بازیافت» قابل بازگرداندن است.</span></form>'
                      % (len(rows), esc(back_url), sc_inv, sc_free, esc(sc_from), esc(sc_to)))
         if not trash:
