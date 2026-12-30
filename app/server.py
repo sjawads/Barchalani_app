@@ -15,6 +15,7 @@ from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
 from db import q, ex, init_db, connect, check_pw, latinize_digits
 import calc
+import formula
 
 HOST = os.environ.get("BARCHALANI_HOST", "0.0.0.0")
 PORT = int(os.environ.get("BARCHALANI_PORT", "8000"))
@@ -1236,6 +1237,7 @@ ACT_GET_RULES = [
     (r"^/items/(\d+)/producer/copy$", "کپی هزینه مشتری به محصول‌کننده", "تانکر"),
     (r"^/items/(\d+)/recalc$", "بازمحاسبه تانکر", "تانکر"),
     (r"^/contracts/(\d+)/recalc$", "بازمحاسبه قرارداد", "قرارداد"),
+    (r"^/cost-types/recalc$", "اعمال قاعده‌های هزینه روی همه تانکرها", "کاتالوگ هزینه"),
 ]
 
 # کارهای POSTی که شناسه در مسیر دارند
@@ -2353,14 +2355,23 @@ RULES = {"manual": "دستی (کاربر ثبت می‌کند)", "product_coef":
          "freight_usd": "وزن × کرایه دالری فی کیلو", "license_kg": "وزن × کمیسیون جواز فی کیلو",
          "contract_afn": "کمیسیون بارچالان (قرارداد)", "contract_afn_misc": "متفرقه افغانی قرارداد",
          "contract_usd": "متفرقه دالری قرارداد", "sarraf": "مجموع هزینه افغانی × ضریب صراف ÷ 100000",
-         "per_ton_usd": "فی تن دالاری × (وزن÷1000)", "per_ton_afn": "فی تن افغانی × (وزن÷1000)"}
+         "per_ton_usd": "فی تن دالاری × (وزن÷1000)", "per_ton_afn": "فی تن افغانی × (وزن÷1000)",
+         "formula": "فرمول دلخواه (خودم می‌نویسم)"}
 
 
 def h_cost_types(c):
     r = need(c.user, "masters") if c.user["role"] != "observer" else None
     if r:
         return r
-    rows = [dict(name=esc(t["name"]), rule=esc(RULES.get(t["rule"], t["rule"])),
+    def _rule_cell(t):
+        if t["rule"] == "formula":
+            f = (t["formula"] or "").strip() if "formula" in t.keys() else ""
+            return ("<span class='pill'>فرمول دلخواه</span> "
+                    "<code style='direction:ltr;display:inline-block'>%s</code>" % esc(f)) if f \
+                else "<span class='pill r'>فرمول خالی</span>"
+        return esc(RULES.get(t["rule"], t["rule"]))
+
+    rows = [dict(name=esc(t["name"]), rule=_rule_cell(t),
                  cur=esc({"AFN": "افغانی", "USD": "دالری", "KG": "کیلو (جنسی)"}.get(t["currency"], t["currency"])),
                  side=esc({"customer": "مشتری", "producer": "محصول‌کننده", "both": "هر دو"}[t["side"]]),
                  sort=t["sort"],
@@ -2373,6 +2384,10 @@ def h_cost_types(c):
                                    ("side", "سمت پیش‌فرض"), ("sort", "ترتیب"), ("st", "وضعیت", "", True),
                                    ("act", "", "", True)])
             + ('<div class="actions"><a class="btn" href="/cost-types/new">هزینه جدید</a>'
+               '<a class="btn gray" href="/cost-types/recalc" '
+               'onclick="return confirm(\'قاعده‌های فعلی روی همه تانکرها اعمال شود؟ مقادیر دستی حفظ می‌شود.\')">'
+               'اعمال روی همه تانکرها</a>'
+               '<a class="btn gray" href="/cost-types/test">آزمایش فرمول</a>'
                '<a class="btn gray" href="/items/fields">کاتالوگ مشخصات تانکر</a></div>'))
     return ("html", layout(c.user, "کاتالوگ هزینه", body, "/cost-types", c.query.get("msg")))
 
@@ -2382,7 +2397,12 @@ def cost_type_form(t=None):
     return frm("/cost-types/save", [
         txt("name", "نام هزینه", t.get("name", ""), True),
         sel("rule", "قاعده محاسبه", list(RULES.items()), t.get("rule", "manual"),
-            hint="قاعده «دستی» یعنی کاربر مبلغ را خودش وارد می‌کند."),
+            hint="«دستی» یعنی کاربر مبلغ را خودش وارد می‌کند؛ «فرمول دلخواه» را خودتان با + - * / می‌نویسید."),
+        txt("formula", "فرمول دلخواه (اگر قاعده = فرمول دلخواه)",
+            (t.get("formula") or "") if "formula" in (t.keys() if hasattr(t, "keys") else {}) else "",
+            False, "text",
+            "نمونه: وزن * 2 + 1250  یا  (وزن / 1000) * فی_تن_دالری — نام متغیرها از جدول راهنما پایین صفحه.",
+            'style="direction:ltr;font-family:monospace" placeholder="وزن * 2 + 1250"'),
         sel("currency", "واحد", [("AFN", "افغانی"), ("USD", "دالری"), ("KG", "کیلو (جنسی)")],
             t.get("currency", "AFN")),
         sel("side", "سمت پیش‌فرض", [("customer", "مشتری"), ("producer", "محصول‌کننده"), ("both", "هر دو")],
@@ -2392,10 +2412,34 @@ def cost_type_form(t=None):
     ], hidden={"id": t.get("id", "")})
 
 
+def formula_help_card():
+    """کارت راهنما + آزمایش سریع فرمول (قاعده محاسبه دلخواه)."""
+    rows = [dict(lbl=esc(a), nm=esc(b), desc=esc(cc)) for a, b, cc in formula.variables_rows()]
+    return ('<div class="card"><h2>راهنمای فرمول دلخواه</h2>'
+            '<p class="mut">فقط چهار عمل اصلی و پرانتز: <code>+</code> <code>-</code> <code>*</code> '
+            '<code>/</code> و <code>( )</code>. عدد و نام متغیر از جدول زیر. تقسیم بر صفر و نام ناشناس '
+            'رد می‌شود. اعداد فارسی هم قبول است.</p>'
+            '<div class="actions" style="margin:8px 0">'
+            '<span class="mut">نمونه‌ها: </span>'
+            '<code>وزن * 2 + 1250</code> <code>(وزن / 1000) * فی_تن_دالری</code> '
+            '<code>لیتراژ * 3 + دوزبلاغ</code> <code>جنسی * قیمت_بازار * نرخ_ارز / 1000</code></div>'
+            + rows_to_table(rows, [("lbl", "نام متغیر"), ("nm", "می‌توانید این‌طور بنویسید"),
+                                   ("desc", "یعنی چه")])
+            + '<h2 style="margin-top:14px">آزمایش فرمول با یک تانکر نمونه</h2>'
+            '<p class="mut">وزن نمونه ۲۵٬۰۰۰ کیلو، نرخ ارز ۶۵ و بقیه مقادیر پیش‌فرض است؛ بهتر است '
+            'قبل از ذخیره، عدد را ببینید.</p>'
+            '<form method="get" action="/cost-types/test" class="actions">'
+            '<input type="text" name="formula" placeholder="وزن * 2 + 1250" required '
+            'style="direction:ltr;font-family:monospace;max-width:280px">'
+            '<input type="number" name="weight" value="25000" step="any" style="max-width:120px">'
+            '<button class="btn gray">آزمایش</button></form></div>')
+
+
 def h_cost_type_new(c):
     r = need(c.user, "masters")
-    return r or ("html", layout(c.user, "هزینه جدید", '<h1>هزینه جدید</h1><div class="card">%s</div>'
-                                % cost_type_form(), "/cost-types"))
+    return r or ("html", layout(c.user, "هزینه جدید",
+                                '<h1>هزینه جدید</h1><div class="card">%s</div>%s'
+                                % (cost_type_form(), formula_help_card()), "/cost-types"))
 
 
 def h_cost_type_edit(c, tid):
@@ -2403,21 +2447,102 @@ def h_cost_type_edit(c, tid):
     if r:
         return r
     t = dict(q("SELECT * FROM cost_types WHERE id=?", (int(tid),), one=True))
-    return ("html", layout(c.user, "ویرایش هزینه", '<h1>ویرایش هزینه</h1><div class="card">%s</div>'
-                           % cost_type_form(t), "/cost-types"))
+    return ("html", layout(c.user, "ویرایش هزینه",
+                           '<h1>ویرایش هزینه</h1><div class="card">%s</div>%s'
+                           % (cost_type_form(t), formula_help_card()), "/cost-types"))
+
+
+def h_cost_type_test(c):
+    """آزمایش فرمول با مقادیر نمونه — نتیجه پیش از ذخیره معلوم می‌شود."""
+    r = need(c.user, "masters")
+    if r:
+        return r
+    text = c.g("formula")
+    vals = dict(formula.SAMPLE)
+    try:
+        w = float(str(c.g("weight") or "25000").replace(",", ""))
+        if w:
+            vals["weight"] = w
+            vals["waybill_weight"] = w
+            vals["product_weight"] = w
+            vals["ton"] = w / 1000.0
+            vals["liters"] = w
+    except ValueError:
+        pass
+    ok, res = formula.check(text)
+    if ok:
+        try:
+            res = formula.evaluate(text, vals)
+        except formula.FormulaError as e:
+            ok, res = False, str(e)
+    if ok:
+        body = ('<div class="card"><h2>نتیجه آزمایش</h2>'
+                '<p>فرمول <code style="direction:ltr">%s</code> با وزن %s کیلو = '
+                '<b style="font-size:20px">%s</b></p>'
+                '<p class="mut">این عدد در واحد خودِ هزینه (افغانی/دالری/کیلو) روی هر تانکر ثبت می‌شود.</p>'
+                '<div class="actions"><a class="btn" href="/cost-types">بازگشت به کاتالوگ</a>'
+                '<a class="btn gray" href="javascript:history.back()">اصلاح فرمول</a></div></div>'
+                % (esc(text), esc("{:,.0f}".format(vals["weight"])), esc("{:,.2f}".format(res))))
+    else:
+        body = ('<div class="card"><h2>فرمول نادرست است</h2>'
+                '<div class="err">%s</div>'
+                '<div class="actions"><a class="btn gray" href="javascript:history.back()">اصلاح فرمول</a>'
+                '<a class="btn gray" href="/cost-types">کاتالوگ هزینه‌ها</a></div></div>' % esc(res))
+    return ("html", layout(c.user, "آزمایش فرمول", body, "/cost-types"))
 
 
 def h_cost_type_save(c):
     r = need(c.user, "masters")
     if r:
         return r
-    args = (c.g("name"), c.g("rule"), c.g("currency"), c.g("side"), c.gi("sort", 100), c.gi("active", 1))
+    rule = c.g("rule") or "manual"
+    ftext = (c.g("formula") or "").strip()
+    if rule == "formula":
+        ok, res = formula.check(ftext)
+        if not ok:
+            # ذخیره نمی‌شود؛ همان فرم با پیام خطا برمی‌گردد تا کاربر درستش کند
+            t = dict(name=c.g("name"), rule=rule, formula=ftext,
+                     currency=c.g("currency") or "AFN", side=c.g("side") or "customer",
+                     sort=c.gi("sort", 100), active=c.gi("active", 1), id=c.gi("id"))
+            return ("html", layout(
+                c.user, "ویرایش هزینه",
+                '<h1>ویرایش هزینه</h1><div class="card"><div class="err">فرمول ذخیره نشد: %s</div>%s</div>%s'
+                % (esc(res), cost_type_form(t), formula_help_card()), "/cost-types", err=str(res)))
+    args = (c.g("name"), rule, c.g("currency"), c.g("side"), c.gi("sort", 100), c.gi("active", 1), ftext)
     if c.gi("id"):
-        ex("UPDATE cost_types SET name=?,rule=?,currency=?,side=?,sort=?,active=? WHERE id=?",
+        ex("UPDATE cost_types SET name=?,rule=?,currency=?,side=?,sort=?,active=?,formula=? WHERE id=?",
            args + (c.gi("id"),))
     else:
-        ex("INSERT INTO cost_types(name,rule,currency,side,sort,active,is_auto) VALUES(?,?,?,?,?,?,0)", args)
-    return msg_ok(c, "/cost-types", "ذخیره شد.")
+        ex("INSERT INTO cost_types(name,rule,currency,side,sort,active,formula,is_auto) "
+           "VALUES(?,?,?,?,?,?,?,0)", args)
+    note = "ذخیره شد."
+    if rule == "formula":
+        ok, res = formula.check(ftext)
+        if ok:
+            note += (" آزمایش با وزن ۲۵٬۰۰۰ کیلو: %s — برای اعمال روی تانکرهای موجود، "
+                     "«اعمال روی همه تانکرها» را در کاتالوگ بزنید." % "{:,.2f}".format(res))
+    return msg_ok(c, "/cost-types", note)
+
+
+def h_cost_types_recalc(c):
+    """قاعده‌های تازه را روی همه تانکرهای موجود اعمال می‌کند (مقادیر دستی حفظ می‌شوند)."""
+    r = need(c.user, "masters")
+    if r:
+        return r
+    ids = [r_["id"] for r_ in q("SELECT id FROM items WHERE COALESCE(deleted_at,'')='' ORDER BY id")]
+    calc.FORMULA_ERRORS[:] = []
+    for iid in ids:
+        calc.apply_costs(iid)
+    bad = list(calc.FORMULA_ERRORS)
+    text = "%d تانکر با قاعده‌های فعلی از نو محاسبه شد (مقادیر دستی دست‌نخورده ماند)." % len(ids)
+    if bad:
+        seen = []
+        for nm, er in bad:
+            one = "%s: %s" % (nm, er)
+            if one not in seen:
+                seen.append(one)
+        text += " فرمول نادرست: " + "؛ ".join(seen[:3])
+    return msg_ok(c, "/cost-types", text)
 
 
 # ---------------- کاربران ----------------
@@ -7582,6 +7707,8 @@ ROUTES = [
     ("POST", r"^/items/fields/delete$", h_item_field_delete),
     ("POST", r"^/items/fields/toggle$", h_item_field_toggle),
     ("GET", r"^/cost-types$", h_cost_types), ("GET", r"^/cost-types/new$", h_cost_type_new),
+    ("GET", r"^/cost-types/test$", h_cost_type_test),
+    ("GET", r"^/cost-types/recalc$", h_cost_types_recalc),
     ("GET", r"^/cost-types/edit/(\d+)$", h_cost_type_edit), ("POST", r"^/cost-types/save$", h_cost_type_save),
     ("GET", r"^/users$", h_users), ("GET", r"^/users/new$", h_user_new),
     ("GET", r"^/users/edit/(\d+)$", h_user_edit), ("POST", r"^/users/save$", h_user_save),

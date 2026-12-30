@@ -122,7 +122,8 @@ CREATE TABLE IF NOT EXISTS contracts(
 CREATE TABLE IF NOT EXISTS cost_types(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL UNIQUE,
-  rule TEXT NOT NULL DEFAULT 'manual',  -- manual | per_kg | dozbolagh | transport | qc | fnm60cash | fnm20 | fawaed | physical | freight_afn | freight_usd | license_kg | sarraf | contract_afn | contract_usd | per_ton_usd | per_ton_afn | product_coef
+  rule TEXT NOT NULL DEFAULT 'manual',  -- manual | ... | formula (فرمول دلخواه کاربر)
+  formula TEXT NOT NULL DEFAULT '',     -- وقتی rule='formula': متن فرمول با وزن/نرخ/فی تن…
   currency TEXT NOT NULL DEFAULT 'AFN', -- AFN | USD | KG | BOTH
   side TEXT NOT NULL DEFAULT 'customer',-- customer | producer | both
   sort INTEGER NOT NULL DEFAULT 100,
@@ -348,6 +349,8 @@ MIGRATIONS = [
     # آخرین حضور کاربر (برای نمایش «آنلاین‌ها»)
     ("users", "last_seen", "TEXT DEFAULT ''"),
     ("users", "last_page", "TEXT DEFAULT ''"),
+    # قاعده محاسبه دلخواه: کاربر با + - * / و متغیرها فرمول می‌نویسد
+    ("cost_types", "formula", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 

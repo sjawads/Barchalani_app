@@ -1,4 +1,5 @@
 """موتور محاسبه هزینه‌ها — همه قواعد در یک جا و قابل ویرایش."""
+import formula
 from db import q, ex
 
 TON = 1000.0  # حساب ما به کیلو است: 25000 kg = 25.000 تن
@@ -30,6 +31,55 @@ def base_weight(item):
     return float(item["waybill_weight"]) if item["charge_on_waybill"] else float(item["product_weight"])
 
 
+def formula_values(item, product, port, contract, rate, w, liters, qty_phys):
+    """مقادیر متغیرهایی که در فرمول دلخواه قابل استفاده‌اند (هر چیز نبود = ۰)."""
+    def f(row, key):
+        try:
+            return float(row[key] or 0) if row is not None else 0.0
+        except (KeyError, IndexError):
+            return 0.0
+    return {
+        "weight": float(w or 0), "waybill_weight": float(item["waybill_weight"] or 0),
+        "product_weight": float(item["product_weight"] or 0), "ton": float(w or 0) / TON,
+        "liters": float(liters or 0), "rate": float(rate or 0), "phys": float(qty_phys or 0),
+        "coef60": f(product, "coef_60"), "coef20": f(product, "coef_20"),
+        "coef_qc": f(product, "coef_qc"), "coef_transport": f(product, "coef_transport"),
+        "market": f(product, "market_price"), "dozbolagh": f(port, "dozbolagh"),
+        "freight_afn_kg": f(contract, "freight_afn_per_kg"),
+        "freight_usd_kg": f(contract, "freight_usd_per_kg"),
+        "license_kg": f(contract, "license_comm_per_kg"),
+        "barchalan": f(contract, "barchalan_comm"), "misc_afn": f(contract, "misc_afn"),
+        "misc_usd": f(contract, "misc_usd"), "per_ton_usd": f(contract, "cost_per_ton_usd"),
+        "per_ton_afn": f(contract, "cost_per_ton_afn"), "sarraf": f(contract, "sarraf_comm"),
+    }
+
+
+FORMULA_ERRORS = []
+
+
+def formula_rows(item, values):
+    """ردیف‌های هزینه‌هایی که قاعده‌شان «فرمول دلخواه» است."""
+    rows = []
+    for t in q("SELECT * FROM cost_types WHERE active=1 AND rule='formula' ORDER BY sort, id"):
+        text = (t["formula"] or "").strip() if "formula" in t.keys() else ""
+        if not text:
+            continue
+        try:
+            val = formula.evaluate(text, values)
+        except formula.FormulaError as e:
+            FORMULA_ERRORS.append((t["name"], str(e)))
+            continue
+        cur = t["currency"]
+        sides = ["customer", "producer"] if t["side"] == "both" else [t["side"]]
+        for sd in sides:
+            rows.append(dict(
+                cost_type_id=t["id"], name=t["name"], rule="formula", currency=cur, side=sd,
+                amount_afn=round(val, 2) if cur == "AFN" else 0.0,
+                amount_usd=round(val, 2) if cur == "USD" else 0.0,
+                qty_kg=round(val, 3) if cur == "KG" else 0.0, coef=0.0, formula=text))
+    return rows
+
+
 def compute_rows(item):
     """تولید ردیف‌های خودکار هزینه برای یک تانکر."""
     product, port, contract, rate = ctx_for_item(item)
@@ -48,6 +98,11 @@ def compute_rows(item):
             rows.append(dict(cost_type_id=c["id"], name=c["name"], rule=rule, currency=c["currency"],
                              side=s, amount_afn=round(afn, 2), amount_usd=round(usd, 2),
                              qty_kg=round(kg, 3), coef=round(coef, 6)))
+
+    # قاعده‌های دلخواه کاربر (فرمول با چهار عمل اصلی) — حتی اگر کالای تانکر ثبت نشده باشد
+    _phys_for_formula = (w * float(product["coef_60"])) if product is not None else 0.0
+    rows.extend(formula_rows(item, formula_values(item, product, port, contract, rate,
+                                                   w, liters, _phys_for_formula)))
 
     if product is None:
         return rows
@@ -164,8 +219,8 @@ def per_ton_amount(row, weight):
 
 
 def item_totals(item_id):
-    rows = q("""SELECT ic.*, ct.rule, ct.name FROM item_costs ic JOIN cost_types ct ON ct.id=ic.cost_type_id
-                WHERE ic.item_id=?""", (item_id,))
+    rows = q("""SELECT ic.*, ct.rule, ct.name, ct.currency FROM item_costs ic
+                JOIN cost_types ct ON ct.id=ic.cost_type_id WHERE ic.item_id=?""", (item_id,))
     _item = q("SELECT * FROM items WHERE id=?", (item_id,), one=True)
     _con, _rate = item_contract(_item) if _item else (None, 0)
     _per_ton = bool(_con and _con["calc_type"] == "per_ton")
@@ -198,7 +253,7 @@ def item_totals(item_id):
         else:
             t["afn_producer"] += r["amount_afn"]
             t["usd_producer"] += r["amount_usd"]
-        if r["rule"] == "physical":      # فقط ردیف فیصدی جنسی، نه تکرار ۶۰ پول
+        if r["rule"] == "physical" or (r["rule"] == "formula" and r["currency"] == "KG"):
             t["phys_kg"] += r["qty_kg"]
     # قراردادهای «تبدیل به دالر» و «فی تن»: افغانی سمت مشتری با نرخ ارز همان تانکر به دالر می‌شود
     if _item:

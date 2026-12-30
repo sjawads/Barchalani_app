@@ -732,6 +732,133 @@ def main():
           q("SELECT id FROM items WHERE waybill_no='777002'", one=True) is None
           and q("SELECT id FROM invoices WHERE number='TEST-21'", one=True) is None)
 
+    # ---- بخش ۲۲: قاعده محاسبه دلخواه (فرمول با چهار عمل اصلی) ----
+    import formula as FM
+    check("فرمول ساده با تقدم ضرب درست حساب می‌شود", FM.evaluate("2 + 3 * 4") == 14)
+    check("پرانتز تقدم را عوض می‌کند", FM.evaluate("(2 + 3) * 4") == 20)
+    check("ارقام فارسی در فرمول قبول است",
+          FM.evaluate("وزن * ۲", {"weight": 1000}) == 2000)
+    check("علامت × و ÷ هم کار می‌کند",
+          FM.evaluate("وزن × 2 ÷ 4", {"weight": 1000}) == 500)
+    check("متغیر ناشناس با پیام فارسی رد می‌شود",
+          (lambda: (lambda r: (not r[0]) and "شناخته نشد" in r[1])(FM.check("xyz * 2")))())
+    check("تقسیم بر صفر رد می‌شود", FM.check("وزن / 0")[0] is False)
+    check("پرانتز باز رد می‌شود", FM.check("(وزن * 2")[0] is False)
+    check("فرمول خالی رد می‌شود", FM.check("   ")[0] is False)
+    check("عملگر غیرمجاز (توان) اجرا نمی‌شود", FM.check("وزن ** 2")[0] is False)
+    check("متغیرهای به‌کاررفته شناسایی می‌شوند",
+          FM.used_vars("(وزن / 1000) * فی_تن_دالری") == ["weight", "per_ton_usd"])
+    check("قاعده «فرمول دلخواه» در فهرست قواعد هست",
+          "formula" in server.RULES and "دلخواه" in server.RULES["formula"])
+    check("ستون formula به جدول cost_types اضافه شد",
+          "formula" in [c[1] for c in q("PRAGMA table_info(cost_types)")])
+
+    admin22 = dict(q("SELECT * FROM users WHERE role='admin' ORDER BY id LIMIT 1", one=True))
+    if not admin22:
+        admin22 = dict(q("SELECT * FROM users ORDER BY id LIMIT 1", one=True))
+        admin22["role"] = "admin"
+
+    class _Ctx22:
+        def __init__(self, form, query=None):
+            self.user = admin22
+            self.form = form
+            self.query = query or {}
+            self.path = "/cost-types/save"
+
+        def g(self, k, d=""):
+            return self.form.get(k, self.query.get(k, d))
+
+        def gi(self, k, d=0):
+            try:
+                return int(float(self.g(k, d) or d))
+            except (TypeError, ValueError):
+                return d
+
+    def _msg(res):
+        url = res[1] if isinstance(res, tuple) and res[0] == "redirect" else ""
+        return urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("msg", [""])[0]
+
+    before22 = len(q("SELECT * FROM cost_types"))
+    res = server.h_cost_type_save(_Ctx22(dict(name="آزمایش فرمول تست", rule="formula",
+                                              formula="وزن * 2 + 1250", currency="AFN",
+                                              side="customer", sort="950", active="1", id="")))
+    t22 = q("SELECT * FROM cost_types WHERE name='آزمایش فرمول تست'", one=True)
+    check("هزینه با قاعده فرمول دلخواه ذخیره می‌شود", t22 is not None
+          and t22["rule"] == "formula" and t22["formula"] == "وزن * 2 + 1250")
+    check("پیام ذخیره، نتیجه آزمایش فرمول را نشان می‌دهد",
+          "51,250.00" in _msg(res), _msg(res))
+    res = server.h_cost_type_save(_Ctx22(dict(name="آزمایش فرمول بد", rule="formula",
+                                              formula="وزن / 0", currency="AFN",
+                                              side="customer", sort="951", active="1", id="")))
+    check("فرمول نادرست ذخیره نمی‌شود و خطا نشان داده می‌شود",
+          len(q("SELECT * FROM cost_types")) == before22 + 1
+          and q("SELECT * FROM cost_types WHERE name='آزمایش فرمول بد'", one=True) is None
+          and "تقسیم بر صفر" in (res[1] or ""), res[1][:60] if isinstance(res, tuple) else res)
+
+    # اثر فرمول روی محاسبه یک تانکر واقعی
+    ex("INSERT INTO invoices(number,date,created_by) VALUES('TEST-22','1405/03/12',1)")
+    inv22 = q("SELECT id FROM invoices WHERE number='TEST-22'", one=True)["id"]
+    pr22 = q("SELECT id FROM products LIMIT 1", one=True)
+    po22 = q("SELECT id FROM ports LIMIT 1", one=True)
+    ex("""INSERT INTO items(invoice_id,date,inquiry_no,waybill_no,plate,waybill_weight,product_weight,
+             port_id,product_id,cargo_is_customer,charge_on_waybill,created_by)
+          VALUES(?,?,?,?,?,?,?,?,?,1,0,1)""",
+       (inv22, "1405/03/12", "TR-22", "888001", "AMB-22", 20000, 20000,
+        po22["id"] if po22 else None, pr22["id"] if pr22 else None))
+    it22 = q("SELECT id FROM items WHERE waybill_no='888001'", one=True)["id"]
+    calc.apply_costs(it22)
+    row22 = q("SELECT ic.* FROM item_costs ic WHERE ic.item_id=? AND ic.cost_type_id=?",
+              (it22, t22["id"]), one=True)
+    check("فرمول روی تانکر واقعی اعمال می‌شود (وزن ۲۰۰۰۰ → ۴۱۲۵۰)",
+          row22 is not None and abs(float(row22["amount_afn"]) - 41250) < 0.01,
+          row22["amount_afn"] if row22 else None)
+    check("ردیف فرمول، خودکار است (بازمحاسبه پاکش می‌کند نه دستی)",
+          row22 is not None and int(row22["manual"]) == 0)
+    # فرمول دلخواه «ورودی» هم پذیرفته می‌شود و بازمحاسبه، مقدار دستی را نگه می‌دارد
+    ex("UPDATE item_costs SET amount_afn=999, manual=1 WHERE id=?", (row22["id"],))
+    calc.apply_costs(it22)
+    row22b = q("SELECT * FROM item_costs WHERE item_id=? AND cost_type_id=?",
+               (it22, t22["id"]), one=True)
+    check("مقدار دستی‌شده فرمول با بازمحاسبه بازنویسی نمی‌شود",
+          row22b is not None and abs(float(row22b["amount_afn"]) - 999) < 0.01)
+    # قاعده کیلویی: در بدهی جنسی فاکتور جمع می‌شود
+    ex("""INSERT INTO cost_types(name,rule,currency,side,sort,active,formula,is_auto)
+          VALUES('آزمایش فرمول کیلو','formula','KG','customer',952,1,'جنسی * 2',1)""")
+    tk22 = q("SELECT id FROM cost_types WHERE name='آزمایش فرمول کیلو'", one=True)["id"]
+    calc.apply_costs(it22)
+    ph22 = q("SELECT qty_kg FROM item_costs WHERE item_id=? AND cost_type_id=?", (it22, tk22),
+             one=True)
+    check("فرمول با واحد کیلو، مقدار جنسی را می‌سازد",
+          ph22 is not None and float(ph22["qty_kg"]) > 0, ph22["qty_kg"] if ph22 else None)
+    tot22 = calc.item_totals(it22)
+    check("فرمول کیلویی در بدهی جنسی تانکر جمع می‌شود",
+          tot22["phys_kg"] >= float(ph22["qty_kg"]) - 0.001, tot22["phys_kg"])
+    # قاعده دالری هر دو سمت
+    ex("""INSERT INTO cost_types(name,rule,currency,side,sort,active,formula,is_auto)
+          VALUES('آزمایش فرمول دالر','formula','USD','both',953,1,'(وزن / 1000) * 5',1)""")
+    td22 = q("SELECT id FROM cost_types WHERE name='آزمایش فرمول دالر'", one=True)["id"]
+    calc.apply_costs(it22)
+    ud22 = q("SELECT * FROM item_costs WHERE item_id=? AND cost_type_id=? ORDER BY side",
+             (it22, td22))
+    check("فرمول دالری با دو سمت (مشتری و محصول‌کننده) ساخته می‌شود",
+          len(ud22) == 2 and all(abs(float(r["amount_usd"]) - 100) < 0.01 for r in ud22),
+          [(r["side"], r["amount_usd"]) for r in ud22])
+    check("پیام «اعمال روی همه تانکرها» تعداد تانکر را می‌گوید",
+          "تانکر" in _msg(server.h_cost_types_recalc(_Ctx22({}))))
+    # پاک‌سازی کامل
+    for nm in ("آزمایش فرمول تست", "آزمایش فرمول کیلو", "آزمایش فرمول دالر"):
+        row = q("SELECT id FROM cost_types WHERE name=?", (nm,), one=True)
+        if row:
+            ex("DELETE FROM item_costs WHERE cost_type_id=?", (row["id"],))
+            ex("DELETE FROM cost_types WHERE id=?", (row["id"],))
+    ex("DELETE FROM item_costs WHERE item_id=?", (it22,))
+    ex("DELETE FROM item_field_values WHERE item_id=?", (it22,))
+    ex("DELETE FROM items WHERE id=?", (it22,))
+    ex("DELETE FROM invoices WHERE id=?", (inv22,))
+    check("کاتالوگ و فاکتور آزمایشی بخش ۲۲ پاک شد",
+          len(q("SELECT * FROM cost_types")) == before22
+          and q("SELECT id FROM items WHERE waybill_no='888001'", one=True) is None)
+
     print()
     if fails:
         print("ناموفق: %d تست" % len(fails))
