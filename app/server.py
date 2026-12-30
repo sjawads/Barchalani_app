@@ -4045,9 +4045,11 @@ def h_item_view(c, iid):
 
     def cost_box(side, title):
         rows = [r for r in costs if r["side"] == side]
-        tot_afn = sum(float(r["amount_afn"] or 0) for r in rows)
-        tot_usd = sum(float(r["amount_usd"] or 0) for r in rows)
-        tot_kg = sum(float(r["qty_kg"] or 0) for r in rows)
+        _cnt = [r for r in rows if int(r["in_total"] if "in_total" in r.keys() else 1)]
+        tot_afn = sum(float(r["amount_afn"] or 0) for r in _cnt)
+        tot_usd = sum(float(r["amount_usd"] or 0) for r in _cnt)
+        tot_kg = sum(float(r["qty_kg"] or 0) for r in _cnt
+                     if (r["currency"] or "").upper() == "KG")
         parts = []
         for v, uu in ((tot_afn, "افغانی"), (tot_usd, "دالر"), (tot_kg, "کیلو")):
             if abs(v) > 0.0001:
@@ -4066,6 +4068,9 @@ def h_item_view(c, iid):
             val = {"AFN": r["amount_afn"], "USD": r["amount_usd"], "KG": r["qty_kg"]}[cur]
             is_pt = r["rule"] in calc.PT_RULES
             pill = "<span class='pill r'>دستی</span>" if r["manual"] else "<span class='pill'>خودکار</span>"
+            if not int(r["in_total"] if "in_total" in r.keys() else 1):
+                pill += (" <span class='pill' title='در قرارداد فی تن، بدهی مشتری فقط از ضریب فی تن "
+                         "حساب می‌شود'>برای اطلاع</span>")
             if is_pt:
                 # در ردیف «فی تن» عددِ خانه «ضریب» است: مبلغ = ضریب × وزن ÷ 1000
                 amt, coef = calc.per_ton_amount(r, _bw)
@@ -4098,8 +4103,13 @@ def h_item_view(c, iid):
                 '<th>وضعیت</th></tr></thead><tbody>%s</tbody></table></div>'
                 % (esc(title), sumtxt, "".join(trs)))
 
-    grid = ('<div class="costgrid">%s%s</div>'
-            % (cost_box("customer", "سمت مشتری"), cost_box("producer", "سمت محصول‌کننده")))
+    grid = ('<div class="costgrid">%s%s</div>' % (cost_box("customer", "سمت مشتری"),
+                                                   cost_box("producer", "سمت محصول‌کننده")))
+    if any(not int(r["in_total"] if "in_total" in r.keys() else 1) for r in costs):
+        grid += ('<div class="card" style="margin-top:10px"><p class="mut" style="margin:0">'
+                 'ردیف‌های «برای اطلاع» در جمع بدهی مشتری حساب نمی‌شوند؛ چون قرارداد این فاکتور '
+                 '«فی تن» است و بدهی مشتری از ضریب فی تن ساخته می‌شود. مقدارشان را می‌توانید ببینید '
+                 'و ویرایش کنید.</p></div>')
 
     if inv:
         back = ('<a class="btn gray" href="/invoices/%d">بازگشت به فاکتور %s</a>'
@@ -4165,8 +4175,8 @@ def save_cost_inputs(c, iid):
                     usd = amt
                 else:
                     afn = amt
-                ex("UPDATE item_costs SET amount_afn=?,amount_usd=?,qty_kg=?,coef=?,manual=1 WHERE id=?",
-                   (afn, usd, kg, coef, cid))
+                ex("UPDATE item_costs SET amount_afn=?,amount_usd=?,qty_kg=?,coef=?,manual=1,"
+                   "placeholder=0 WHERE id=?", (afn, usd, kg, coef, cid))
                 continue
         for pre, val in (("afn_", afn), ("usd_", usd), ("kg_", kg)):
             key = "%s%d" % (pre, cid)
@@ -4181,12 +4191,13 @@ def save_cost_inputs(c, iid):
                 else:
                     kg = new
         manual = 1 if (touched or cur["manual"]) else 0
-        ex("UPDATE item_costs SET amount_afn=?,amount_usd=?,qty_kg=?,manual=? WHERE id=?",
-           (afn, usd, kg, manual, cid))
+        ph = 0 if touched else int(cur["placeholder"] or 0)
+        ex("UPDATE item_costs SET amount_afn=?,amount_usd=?,qty_kg=?,manual=?,placeholder=? WHERE id=?",
+           (afn, usd, kg, manual, ph, cid))
 
 
 def do_zero_side(iid, side):
-    ex("UPDATE item_costs SET amount_afn=0, amount_usd=0, qty_kg=0, manual=1 "
+    ex("UPDATE item_costs SET amount_afn=0, amount_usd=0, qty_kg=0, manual=1, placeholder=0 "
        "WHERE item_id=? AND side=?", (iid, side))
 
 
@@ -4196,7 +4207,8 @@ def do_producer_copy(iid):
         p = q("SELECT * FROM item_costs WHERE item_id=? AND cost_type_id=? AND side='producer'",
               (iid, row["cost_type_id"]), one=True)
         if p:
-            ex("UPDATE item_costs SET amount_afn=?, amount_usd=?, qty_kg=?, manual=1 WHERE id=?",
+            ex("UPDATE item_costs SET amount_afn=?, amount_usd=?, qty_kg=?, manual=1, "
+               "placeholder=0 WHERE id=?",
                (row["amount_afn"], row["amount_usd"], row["qty_kg"], p["id"]))
         else:
             ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual)

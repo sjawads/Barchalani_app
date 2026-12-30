@@ -148,8 +148,12 @@ def compute_rows(item):
     # حالت «فی تن»: مبلغ مشتری = تناژ × هزینه فی تن (دالری). بقیه هزینه‌های مشتری صفر
     # (مگر هزینه‌های دستی که در جمع به دالر تبدیل می‌شوند) و سمت محصول‌کننده مثل همیشه افغانی.
     if ct == "per_ton":
-        rows = [r for r in rows
-                if not (r["side"] == "customer" and r["currency"] in ("AFN", "USD"))]
+        # همه اقلام کاتالوگ در فرم مصارف تانکر دیده می‌شوند؛ فقط ردیف‌های افغانی/دالری مشتری
+        # وارد جمع نمی‌شوند تا بدهی مشتری همان «فی تن» بماند.
+        for r in rows:
+            if (r["side"] == "customer" and r["currency"] in ("AFN", "USD")
+                    and r["rule"] not in ("per_ton_usd", "per_ton_afn")):
+                r["in_total"] = 0
         if contract:
             # بدهی مشتری = تناژ × هزینه فی تن؛ هر کدام از دو نرخ که پر باشد حساب می‌شود
             # (فی تن دالری → بدهی دالری، فی تن افغانی → بدهی افغانی)
@@ -171,24 +175,37 @@ def apply_costs(item_id):
     if not item:
         return
     ex("DELETE FROM item_costs WHERE item_id=? AND manual=0", (item_id,))
-    kept = {(r["cost_type_id"], r["side"]) for r in q(
-        "SELECT cost_type_id, side FROM item_costs WHERE item_id=?", (item_id,))}
+    kept = {(r["cost_type_id"], r["side"]): r for r in q(
+        "SELECT id, cost_type_id, side, placeholder FROM item_costs WHERE item_id=?", (item_id,))}
+    made = set()
     for r in compute_rows(item):
-        if (r["cost_type_id"], r["side"]) in kept:
+        key = (r["cost_type_id"], r["side"])
+        if key in kept:
+            # ردیف «نمایشی» (placeholder) که تا حالا قاعده مقداری برایش نداشت: حالا پر می‌شود
+            if int(kept[key]["placeholder"] or 0):
+                ex("""UPDATE item_costs SET amount_afn=?,amount_usd=?,qty_kg=?,coef=?,manual=0,
+                      placeholder=0,in_total=? WHERE id=?""",
+                   (r["amount_afn"], r["amount_usd"], r["qty_kg"], r.get("coef", 0),
+                    int(r.get("in_total", 1)), kept[key]["id"]))
             continue
-        ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,coef,manual)
-              VALUES(?,?,?,?,?,?,?,0)""",
+        if key in made:
+            continue
+        made.add(key)
+        ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,coef,manual,
+              in_total,placeholder) VALUES(?,?,?,?,?,?,?,0,?,0)""",
            (item_id, r["cost_type_id"], r["side"], r["amount_afn"], r["amount_usd"], r["qty_kg"],
-            r.get("coef", 0)))
-    # انواع «دستی» (مثل محصولی) فرمول ندارند؛ ردیف صفر با manual=1 ساخته می‌شود تا
-    # در صفحه تانکر قابل ورود باشد و با بازمحاسبه بعدی پاک نشود.
-    for t in q("SELECT id, side FROM cost_types WHERE active=1 AND rule='manual'"):
+            r.get("coef", 0), int(r.get("in_total", 1))))
+    # قاعده طلایی: هر قلم فعال کاتالوگ هزینه باید در فرم مصارف تانکر یک ردیف داشته باشد —
+    # هر قاعده‌ای (دستی، .فی تن، تبدیل به دالر، فرمول دلخواه) و هر سمت. ردیفی که هیچ قاعده‌ای
+    # برایش مقدار نساخت، صفر و «دستی» ساخته می‌شود تا کاربر خودش پر کند (و با بازمحاسبه پاک نشود).
+    for t in q("SELECT id, side, rule FROM cost_types WHERE active=1"):
         sides = ["customer", "producer"] if t["side"] == "both" else [t["side"]]
         for sd in sides:
-            if (t["id"], sd) in kept:
+            if (t["id"], sd) in kept or (t["id"], sd) in made:
                 continue
-            ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual)
-                  VALUES(?,?,?,0,0,0,1)""", (item_id, t["id"], sd))
+            made.add((t["id"], sd))
+            ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual,
+                  in_total,placeholder) VALUES(?,?,?,0,0,0,1,1,1)""", (item_id, t["id"], sd))
     recalc_invoice(item["invoice_id"])
 
 
@@ -247,6 +264,8 @@ def item_totals(item_id):
                 else:
                     t["afn_per_ton"] += amt
             continue
+        if not int(r["in_total"] if "in_total" in r.keys() else 1):
+            continue                     # ردیف نمایشی (مثلاً هزینه‌های مشتری در قرارداد فی تن)
         if r["side"] == "customer":
             t["afn_customer"] += r["amount_afn"]
             t["usd_customer"] += r["amount_usd"]

@@ -351,6 +351,10 @@ MIGRATIONS = [
     ("users", "last_page", "TEXT DEFAULT ''"),
     # قاعده محاسبه دلخواه: کاربر با + - * / و متغیرها فرمول می‌نویسد
     ("cost_types", "formula", "TEXT NOT NULL DEFAULT ''"),
+    # آیا این ردیف در جمع هزینه‌های تانکر حساب شود؟ (۰ = فقط نمایش/اطلاع)
+    ("item_costs", "in_total", "INTEGER NOT NULL DEFAULT 1"),
+    # ردیف «نمایشی» که قاعده هنوز برایش مقداری نساخته؛ اگر قاعده بعداً مقدار ساخت، پر می‌شود
+    ("item_costs", "placeholder", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 

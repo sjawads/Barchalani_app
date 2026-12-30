@@ -859,6 +859,73 @@ def main():
           len(q("SELECT * FROM cost_types")) == before22
           and q("SELECT id FROM items WHERE waybill_no='888001'", one=True) is None)
 
+    # ---- بخش ۲۳: همه اقلام کاتالوگ در فرم مصارف تانکر (هر سه نوع قرارداد) ----
+    def _full_cover(iid):
+        rows = q("""SELECT ic.*, ct.name, ct.side tside FROM item_costs ic
+                    JOIN cost_types ct ON ct.id=ic.cost_type_id WHERE ic.item_id=?""", (iid,))
+        have = {(r["name"], r["side"]) for r in rows}
+        miss = [(t["name"], sd) for t in q("SELECT * FROM cost_types WHERE active=1")
+                for sd in (["customer", "producer"] if t["side"] == "both" else [t["side"]])
+                if (t["name"], sd) not in have]
+        return rows, miss
+
+    check("ستون in_total به جدول item_costs اضافه شد",
+          "in_total" in [c[1] for c in q("PRAGMA table_info(item_costs)")])
+    _cust = q("SELECT id FROM accounts WHERE type='customer'", one=True)["id"]
+    _prod = q("SELECT id FROM accounts WHERE type='producer'", one=True)["id"]
+    _pr = q("SELECT id FROM products LIMIT 1", one=True)["id"]
+    _po = q("SELECT id FROM ports LIMIT 1", one=True)["id"]
+    _modes = {}
+    for _m, _ptu in (("by_cost", 0), ("per_ton", 120), ("convert_usd", 0)):
+        _cid = ex("""INSERT INTO contracts(name,party_account_id,calc_type,barchalan_comm,sarraf_comm,
+                     freight_afn_per_kg,freight_usd_per_kg,license_comm_per_kg,misc_afn,misc_usd,
+                     cost_per_ton_usd) VALUES(?,?,?,1500,0.5,1.3,0.02,0.005,1000,0,?)""",
+                  ("قرارداد " + _m, _cust, _m, _ptu))
+        _inv = ex("INSERT INTO invoices(number,date,contract_id,producer_account_id) VALUES(?,?,?,?)",
+                  ("T23-" + _m, "1405/03/12", _cid, _prod))
+        _iid = ex("""INSERT INTO items(invoice_id,date,waybill_no,plate,product_id,port_id,
+                     producer_account_id,waybill_weight,product_weight,liters)
+                     VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                  (_inv, "1405/03/12", "W23-" + _m, "P23-" + _m, _pr, _po, _prod, 25000, 25100, 25100))
+        calc.apply_costs(_iid)
+        _modes[_m] = (_iid, _inv, _cid)
+    for _m, (_iid, _inv, _cid) in _modes.items():
+        _rows, _miss = _full_cover(_iid)
+        check("همه اقلام کاتالوگ در فرم مصارف تانکر هست (%s)" % _m, _miss == [], _miss)
+        check("محصولی در هر دو سمت هست (%s)" % _m,
+              {r["side"] for r in _rows if r["name"] == "محصولی"} == {"customer", "producer"})
+    # قرارداد فی تن: همه دیده می‌شوند ولی فقط ضریب فی تن در بدهی مشتری حساب می‌شود
+    _iid, _inv, _cid = _modes["per_ton"]
+    _rows = q("""SELECT ic.*, ct.name FROM item_costs ic JOIN cost_types ct ON ct.id=ic.cost_type_id
+                 WHERE ic.item_id=?""", (_iid,))
+    _notin = [r["name"] for r in _rows if not int(r["in_total"])]
+    check("در فی تن، هزینه‌های مشتری «برای اطلاع» می‌شوند نه حذف",
+          "فواید عامه" in _notin and "کرایه افغانی" in _notin, _notin[:4])
+    _tot_pt = calc.item_totals(_iid)
+    check("بدهی مشتری در فی تن فقط از ضریب فی تن است",
+          abs(_tot_pt["usd_customer"] - round(120 * 25100 / 1000, 2)) < 0.05, _tot_pt["usd_customer"])
+    _iid2 = _modes["by_cost"][0]
+    _r2 = q("""SELECT count(*) c FROM item_costs WHERE item_id=? AND in_total=0""", (_iid2,), one=True)["c"]
+    check("در «به اساس هزینه» هیچ ردیفی از جمع بیرون نیست", _r2 == 0, _r2)
+    # قاعده‌ای که در کد مقدار نمی‌سازد (مثل product_coef) هم نباید قلم را ناپدید کند
+    ex("""INSERT INTO cost_types(name,rule,currency,side,sort,active,is_auto)
+          VALUES('آزمایش قاعده بی‌مقدار','product_coef','AFN','both',940,1,1)""")
+    _tk = q("SELECT id FROM cost_types WHERE name='آزمایش قاعده بی‌مقدار'", one=True)["id"]
+    calc.apply_costs(_iid2)
+    _rr = q("SELECT count(*) c FROM item_costs WHERE item_id=? AND cost_type_id=?", (_iid2, _tk), one=True)["c"]
+    check("قلم کاتالوگ با قاعده‌ای که مقدار نمی‌سازد، باز هم در فرم می‌آید (صفر و دستی)", _rr == 2, _rr)
+    # پاک‌سازی
+    for _m, (_iid, _inv, _cid) in _modes.items():
+        ex("DELETE FROM item_costs WHERE item_id=?", (_iid,))
+        ex("DELETE FROM item_field_values WHERE item_id=?", (_iid,))
+        ex("DELETE FROM items WHERE id=?", (_iid,))
+        ex("DELETE FROM invoices WHERE id=?", (_inv,))
+        ex("DELETE FROM contracts WHERE id=?", (_cid,))
+    ex("DELETE FROM cost_types WHERE id=?", (_tk,))
+    check("قرارداد/فاکتور آزمایشی بخش ۲۳ پاک شد",
+          q("SELECT id FROM invoices WHERE number LIKE 'T23-%'", one=True) is None
+          and q("SELECT id FROM cost_types WHERE name='آزمایش قاعده بی‌مقدار'", one=True) is None)
+
     print()
     if fails:
         print("ناموفق: %d تست" % len(fails))
