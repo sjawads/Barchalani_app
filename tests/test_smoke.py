@@ -225,10 +225,16 @@ def main():
     check("عدد ستون فی تن «ضریب» است و مبلغ = ضریب × وزن ÷ 1000",
           abs(tc["pt_coef_usd"] - 100) < 0.001 and abs(tc["pt_coef_afn"] - 400) < 0.001,
           dict(usd=tc["pt_coef_usd"], afn=tc["pt_coef_afn"]))
-    other_afn = tc["afn_customer_raw"]   # افغانی‌های دیگر (بدون ضریب فی تن)
+    other_afn = tc["afn_customer_raw"]   # همه اقلام افغانی سمت مشتری (بدون فی تن افغانی)
+    usd_rows = q("""SELECT COALESCE(SUM(ic.amount_usd),0) u FROM item_costs ic
+                    JOIN cost_types ct ON ct.id=ic.cost_type_id
+                    WHERE ic.item_id=? AND ic.side='customer' AND ct.currency='USD'
+                      AND ct.rule NOT LIKE 'per_ton%'""", (iid,), one=True)["u"]
+    # other_afn همه اقلام افغانی سمت مشتری است (فی تن افغانی هم داخل آن است)
+    _exp_usd = usd_rows + round(tc["pt_usd"]) + round(other_afn / rate)
     check("فی تن افغانی به نرخ روز به دالر تبدیل می‌شود (بدهی افغانی مشتری صفر)",
-          abs(tc["afn_customer"]) < 0.02 and abs(tc["usd_customer"] - (u_usd + a_afn / rate + other_afn / rate)) < 0.05,
-          dict(got=tc["usd_customer"], exp=u_usd + a_afn / rate + other_afn / rate, a_afn=a_afn, rate=rate))
+          abs(tc["afn_customer"]) < 0.02 and abs(tc["usd_customer"] - _exp_usd) < 0.05,
+          dict(got=tc["usd_customer"], exp=_exp_usd, rate=rate))
     check("همه ردیف‌های افغانی دیگر (باسکول ۶۵۰۰ + محصولی دستی ۴۰۰۰۰) با نرخ ارز به دالر می‌شوند",
           other_afn >= 6500, other_afn)
     check("سمت محصول‌کننده مثل بقیه فاکتورها افغانی است", tc["afn_producer"] > 0)
@@ -238,7 +244,8 @@ def main():
     calc.apply_costs(iid)
     t_off = calc.item_totals(iid)
     check("با خاموش‌کردن سوییچ، فی تن افغانی بدهی افغانی مشتری می‌ماند",
-          abs(t_off["afn_customer"] - a_afn) < 0.02, t_off["afn_customer"])
+          abs(t_off["afn_customer"] - other_afn) < 0.05 and abs(t_off["afn_per_ton"] - a_afn) < 0.02,
+          dict(afn=t_off["afn_customer"], exp=other_afn, pt=t_off["afn_per_ton"]))
     ex("UPDATE contracts SET pt_afn_to_usd=1 WHERE id=?", (cid,))
     calc.apply_costs(iid)
     check("سوییچ که روشن شد، دوباره به دالر تبدیل می‌شود",
@@ -899,11 +906,20 @@ def main():
     _rows = q("""SELECT ic.*, ct.name FROM item_costs ic JOIN cost_types ct ON ct.id=ic.cost_type_id
                  WHERE ic.item_id=?""", (_iid,))
     _notin = [r["name"] for r in _rows if not int(r["in_total"])]
-    check("در فی تن، هزینه‌های مشتری «برای اطلاع» می‌شوند نه حذف",
-          "فواید عامه" in _notin and "کرایه افغانی" in _notin, _notin[:4])
+    check("در فی تن هیچ ردیفی از جمع بیرون نمی‌ماند (مطابق فایل نمونه)", _notin == [], _notin[:4])
     _tot_pt = calc.item_totals(_iid)
-    check("بدهی مشتری در فی تن فقط از ضریب فی تن است",
-          abs(_tot_pt["usd_customer"] - round(120 * 25100 / 1000, 2)) < 0.05, _tot_pt["usd_customer"])
+    _afn_raw = _tot_pt["afn_customer_raw"]
+    _usd_rows = q("""SELECT COALESCE(SUM(ic.amount_usd),0) u FROM item_costs ic
+                     JOIN cost_types ct ON ct.id=ic.cost_type_id
+                     WHERE ic.item_id=? AND ic.side='customer' AND ct.currency='USD'
+                       AND ct.rule NOT LIKE 'per_ton%'""", (_iid,), one=True)["u"]
+    check("بدهی مشتری فی تن = همه اقلام افغانی تبدیل‌شده + اقلام دالری + هزینه فی تن",
+          abs(_tot_pt["usd_customer"] - (round(_afn_raw / _tot_pt["rate"]) + round(_usd_rows)
+                                         + round(_tot_pt["pt_usd"]))) < 0.05,
+          dict(usd=_tot_pt["usd_customer"], afn=_afn_raw, rate=_tot_pt["rate"], pt=_tot_pt["pt_usd"]))
+    check("حق فی تن با ضریب × وزن ÷ ۱۰۰۰ درست است",
+          abs(_tot_pt["pt_usd"] - round(120 * 25000 / 1000, 2)) < 0.05 or
+          abs(_tot_pt["pt_usd"] - round(120 * 25100 / 1000, 2)) < 0.05, _tot_pt["pt_usd"])
     _iid2 = _modes["by_cost"][0]
     _r2 = q("""SELECT count(*) c FROM item_costs WHERE item_id=? AND in_total=0""", (_iid2,), one=True)["c"]
     check("در «به اساس هزینه» هیچ ردیفی از جمع بیرون نیست", _r2 == 0, _r2)
@@ -925,6 +941,77 @@ def main():
     check("قرارداد/فاکتور آزمایشی بخش ۲۳ پاک شد",
           q("SELECT id FROM invoices WHERE number LIKE 'T23-%'", one=True) is None
           and q("SELECT id FROM cost_types WHERE name='آزمایش قاعده بی‌مقدار'", one=True) is None)
+
+    # ---- بخش ۲۴: قاعده «مجموع هزینه‌های هر تانکر» مطابق فایل نمونه گوگل‌شیت ----
+    _c24 = q("SELECT id FROM accounts WHERE type='customer'", one=True)["id"]
+    _p24 = q("SELECT id FROM accounts WHERE type='producer'", one=True)["id"]
+    _pr24 = q("SELECT id FROM products LIMIT 1", one=True)["id"]
+    _po24 = q("SELECT id FROM ports LIMIT 1", one=True)["id"]
+    _cid24 = ex("""INSERT INTO contracts(name,party_account_id,calc_type,barchalan_comm,sarraf_comm,
+                   freight_afn_per_kg,freight_usd_per_kg,license_comm_per_kg,misc_afn,misc_usd,
+                   cost_per_ton_usd,cost_per_ton_afn)
+                   VALUES('نمونه شیت','%s','per_ton',1500,0,1.3,0.02,0.005,1000,10,95,0)""" % _c24)
+    _inv24 = ex("INSERT INTO invoices(number,date,contract_id,producer_account_id) "
+                "VALUES('SHEET24','1405/10/09',?,?)", (_cid24, _p24))
+    _i24 = ex("""INSERT INTO items(invoice_id,date,inquiry_no,waybill_no,driver_name,plate,product_id,
+                 port_id,producer_account_id,waybill_weight,product_weight,liters,usd_rate)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+              (_inv24, "1405/10/09", "1415", "54545", "مجید", "24AB563", _pr24, _po24, _p24,
+               25000, 25100, 25100, 67.5))
+    ex("UPDATE contracts SET calc_type='by_cost' WHERE id=?", (_cid24,))
+    calc.apply_costs(_i24)
+
+    def _buckets(iid):
+        rows = q("""SELECT ic.*, ct.currency FROM item_costs ic JOIN cost_types ct ON ct.id=ic.cost_type_id
+                    WHERE ic.item_id=?""", (iid,))
+        out = {"afn_c": 0.0, "usd_c": 0.0, "afn_p": 0.0, "usd_p": 0.0, "kg_c": 0.0}
+        for r in rows:
+            if not int(r["in_total"]):
+                continue
+            cur = (r["currency"] or "AFN").upper()
+            side = "p" if r["side"] == "producer" else "c"
+            if cur == "KG":
+                if side == "c":
+                    out["kg_c"] += float(r["qty_kg"] or 0)
+            elif cur == "USD":
+                out["usd_" + side] += float(r["amount_usd"] or 0)
+            else:
+                out["afn_" + side] += float(r["amount_afn"] or 0)
+        return out
+
+    _b = _buckets(_i24)
+    _t_by = calc.item_totals(_i24)
+    check("به اساس هزینه: مشتری افغانی = جمع اقلام افغانی، دالری = جمع اقلام دالری",
+          abs(_t_by["afn_customer"] - round(_b["afn_c"], 2)) < 0.05
+          and abs(_t_by["usd_customer"] - round(_b["usd_c"], 2)) < 0.05,
+          dict(t=(_t_by["afn_customer"], _t_by["usd_customer"]), b=(_b["afn_c"], _b["usd_c"])))
+    ex("UPDATE contracts SET calc_type='convert_usd' WHERE id=?", (_cid24,))
+    calc.apply_costs(_i24)
+    _t_cv = calc.item_totals(_i24)
+    check("تبدیل به دالر: بدهی مشتری = افغانی‌ها ÷ نرخ (دالر کامل) + اقلام دالری",
+          abs(_t_cv["usd_customer"] - (round(_b["afn_c"] / 67.5) + round(_b["usd_c"], 2))) < 0.05,
+          dict(got=_t_cv["usd_customer"], exp=round(_b["afn_c"] / 67.5) + _b["usd_c"]))
+    ex("UPDATE contracts SET calc_type='per_ton' WHERE id=?", (_cid24,))
+    calc.apply_costs(_i24)
+    _t_pt = calc.item_totals(_i24)
+    _exp_pt24 = round(_b["afn_c"] / 67.5) + round(_b["usd_c"], 2) + round(95 * 25100 / 1000)
+    check("فی تن: بدهی مشتری = همه اقلام تبدیل‌شده + هزینه فی تن (ضریب × وزن ÷ ۱۰۰۰)",
+          abs(_t_pt["usd_customer"] - _exp_pt24) < 0.05,
+          dict(got=_t_pt["usd_customer"], exp=_exp_pt24))
+    check("سمت محصول‌کننده در هر سه نوع قرارداد یکی است (تبدیل نمی‌شود)",
+          abs(_t_by["afn_producer"] - _t_cv["afn_producer"]) < 0.01
+          and abs(_t_by["afn_producer"] - _t_pt["afn_producer"]) < 0.01
+          and abs(_t_by["usd_producer"] - _t_pt["usd_producer"]) < 0.01,
+          (_t_by["afn_producer"], _t_cv["afn_producer"], _t_pt["afn_producer"]))
+    check("بدهی جنسی مشتری در هر سه حالت یکی است",
+          abs(_t_by["phys_kg"] - _t_pt["phys_kg"]) < 0.001 and _t_by["phys_kg"] > 0, _t_by["phys_kg"])
+    ex("DELETE FROM item_costs WHERE item_id=?", (_i24,))
+    ex("DELETE FROM item_field_values WHERE item_id=?", (_i24,))
+    ex("DELETE FROM items WHERE id=?", (_i24,))
+    ex("DELETE FROM invoices WHERE id=?", (_inv24,))
+    ex("DELETE FROM contracts WHERE id=?", (_cid24,))
+    check("نمونه بخش ۲۴ پاک شد",
+          q("SELECT id FROM invoices WHERE number='SHEET24'", one=True) is None)
 
     print()
     if fails:
