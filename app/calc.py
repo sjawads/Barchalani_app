@@ -51,6 +51,9 @@ def formula_values(item, product, port, contract, rate, w, liters, qty_phys):
         "barchalan": f(contract, "barchalan_comm"), "misc_afn": f(contract, "misc_afn"),
         "misc_usd": f(contract, "misc_usd"), "per_ton_usd": f(contract, "cost_per_ton_usd"),
         "per_ton_afn": f(contract, "cost_per_ton_afn"), "sarraf": f(contract, "sarraf_comm"),
+        "coef_product": f(product, "coef_product"),
+        "product_value": float(w or 0) / TON * f(product, "coef_product"),
+        "escort": f(contract, "escort"), "bascule": f(contract, "bascule"),
     }
 
 
@@ -90,11 +93,13 @@ def compute_rows(item):
     ct = (contract["calc_type"] if contract else "by_cost")
     rows = []
 
-    def add(name, rule, currency, side, afn=0.0, usd=0.0, kg=0.0, coef=0.0):
+    def add(name, rule, currency, side, afn=0.0, usd=0.0, kg=0.0, coef=0.0, only=None):
         c = q("SELECT * FROM cost_types WHERE name=? AND active=1", (name,), one=True)
         if not c:
             return
         for s in (["customer", "producer"] if c["side"] == "both" else [c["side"]]):
+            if only and s not in only:
+                continue
             rows.append(dict(cost_type_id=c["id"], name=c["name"], rule=rule, currency=c["currency"],
                              side=s, amount_afn=round(afn, 2), amount_usd=round(usd, 2),
                              qty_kg=round(kg, 3), coef=round(coef, 6)))
@@ -113,6 +118,9 @@ def compute_rows(item):
 
     # ردیف‌های استاندارد کاتالوگ؛ در حالت «فی تن» بعداً سمت مشتری صفر می‌شود
     if True:
+        # محصولی = تناژ × ضریب محصولی (ضریب در «کالاها» ثبت می‌شود) — هر دو سمت
+        add("محصولی", "product_value", "AFN", "both",
+            afn=(w / TON) * float(product["coef_product"] or 0))
         add("فواید عامه", "fawaed", "AFN", "customer", afn=liters * 2 + 1250)
         add("ف.م.ن 60 پول", "fnm60cash", "AFN", "customer",
             afn=(qty_phys / TON) * market * rate, kg=qty_phys)
@@ -130,6 +138,11 @@ def compute_rows(item):
             add("کمیسیون بارچالان", "contract_afn", "AFN", "both", afn=float(contract["barchalan_comm"]))
             add("متفرقه (افغانی)", "contract_afn_misc", "AFN", "both", afn=float(contract["misc_afn"]))
             add("متفرقه (دالری)", "contract_usd", "USD", "both", usd=float(contract["misc_usd"]))
+            # اسکورت و باسکول: مبلغ توافق‌شده در قرارداد — سمت مشتری (سمت محصول‌کننده دستی/فایل)
+            add("اسکورت", "contract_escort", "AFN", "customer",
+                afn=float(contract["escort"] or 0), only=("customer",))
+            add("باسکول", "contract_bascule", "AFN", "customer",
+                afn=float(contract["bascule"] or 0), only=("customer",))
 
     # فیصدی جنسی: به ازای هر تن، p60 × ۱۰۰۰ کیلو از همان جنس
     # در حالت «فی تن» می‌شود آن را از قرارداد خاموش کرد (پیش‌فرض: روشن)
@@ -211,6 +224,12 @@ def item_contract(item):
 
 
 PT_RULES = ("per_ton_usd", "per_ton_afn")
+
+# قاعده‌هایی که قیمتشان «از قرارداد» گرفته می‌شود (ورود از اکسل این‌ها را از قرارداد پر می‌کند)
+CONTRACT_RULES = ("contract_afn", "contract_afn_misc", "contract_usd", "freight_afn", "freight_usd",
+                  "license_kg", "per_ton_usd", "per_ton_afn", "sarraf")
+# اسکورت/باسکول فقط سمت مشتری از قرارداد می‌آید
+CONTRACT_RULES_CUSTOMER_ONLY = ("contract_escort", "contract_bascule")
 
 
 def per_ton_amount(row, weight):

@@ -370,6 +370,11 @@ def migrate(con):
         cols = [r[1] for r in con.execute("PRAGMA table_info(%s)" % table)]
         if cols and col not in cols:
             con.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, col, decl))
+    # قاعده‌های تازه (فقط روی ردیف‌هایی که کاربر عوض نکرده است): محصولی از ضریب محصول،
+    # اسکورت/باسکول از قرارداد
+    for _name, _rule in (("محصولی", "product_value"), ("اسکورت", "contract_escort"),
+                         ("باسکول", "contract_bascule")):
+        con.execute("UPDATE cost_types SET rule=? WHERE name=? AND rule='manual'", (_rule, _name))
     # کاتالوگ مشخصات تانکر: فیلدهای پیش‌فرضی که در نسخه‌های قدیمی نبودند
     for name, ftype, unit, sort, in_list, note in ITEM_FIELD_SEEDS:
         con.execute("""INSERT INTO item_field_defs(name,ftype,unit,sort,show_in_list,active,note)
@@ -416,7 +421,7 @@ COST_TYPES = [
     # name, rule, currency, side, sort, is_auto
     # قاعده: تقریباً همه هزینه‌هایی که مشتری بدهکار می‌شود، محصول‌کننده بستانکار می‌شود
     # (side='both') — به‌جز کمیسیون بارچالان که اجرت کار ما است و فقط سمت مشتری می‌ماند.
-    ("محصولی", "manual", "AFN", "both", 10, 0),
+    ("محصولی", "product_value", "AFN", "both", 10, 0),
     ("فواید عامه", "fawaed", "AFN", "both", 20, 1),
     ("ف.م.ن 60 پول", "fnm60cash", "AFN", "both", 30, 1),
     ("فیصدی جنسی (کیلو)", "physical", "KG", "customer", 35, 1),
@@ -440,8 +445,8 @@ COST_TYPES = [
     ("کش کردن واگن", "manual", "AFN", "both", 215, 0),
     ("فورم انتقال", "manual", "AFN", "both", 220, 0),
     ("اسناد برگشتی", "manual", "AFN", "both", 225, 0),
-    ("اسکورت", "manual", "AFN", "both", 230, 0),
-    ("باسکول", "manual", "AFN", "both", 235, 0),
+    ("اسکورت", "contract_escort", "AFN", "both", 230, 0),
+    ("باسکول", "contract_bascule", "AFN", "both", 235, 0),
     ("شب‌خواب", "manual", "AFN", "both", 240, 0),
     ("کمیسیون بانک", "manual", "AFN", "both", 245, 0),
     ("متفرقه دستی", "manual", "AFN", "both", 250, 0),

@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "app"))
 
 import db          # noqa: E402
 import calc        # noqa: E402
+import server      # noqa: E402  (برای تست منطق ورود از اکسل)
 import jalali as J  # noqa: E402
 from db import q, ex  # noqa: E402
 
@@ -34,7 +35,9 @@ def main():
 
     types = {r["name"]: r for r in q("SELECT * FROM cost_types")}
     check("کمیسیون بارچالان فقط سمت مشتری است", types["کمیسیون بارچالان"]["side"] == "customer")
-    check("محصولی فرمول خودکار ندارد", types["محصولی"]["rule"] == "manual")
+    check("محصولی از ضریب محصول محاسبه می‌شود", types["محصولی"]["rule"] == "product_value")
+    check("اسکورت از قرارداد می‌آید", types["اسکورت"]["rule"] == "contract_escort")
+    check("باسکول از قرارداد می‌آید", types["باسکول"]["rule"] == "contract_bascule")
     check("فیصدی جنسی به جنس است", types["فیصدی جنسی (کیلو)"]["currency"] == "KG")
 
     print("۲) ساخت قرارداد، فاکتور و تانکر")
@@ -65,15 +68,25 @@ def main():
     check("بدهی جنسی = وزن محصولی × ۰٫۰۰۶", abs(t["phys_kg"] - 25050 * 0.006) < 0.01, t["phys_kg"])
     check("فواید عامه = لیتراژ×۲+۱۲۵۰", round(t["afn_customer"]) > 8000 * 2 + 1250)
 
-    print("۴) محصولی دستی")
+    print("۴) محصولی = تناژ × ضریب محصولی")
     pid = types["محصولی"]["id"]
+    coef_p = float(q("SELECT coef_product FROM products WHERE id=?", (product,), one=True)["coef_product"])
     rows = q("SELECT * FROM item_costs WHERE item_id=? AND cost_type_id=? ORDER BY side", (iid, pid))
-    check("برای محصولی در هر دو سمت ردیف دستی ساخته شد", len(rows) == 2, len(rows))
-    ex("UPDATE item_costs SET amount_afn=40000 WHERE item_id=? AND cost_type_id=?", (iid, pid))
-    calc.apply_costs(iid)          # بازمحاسبه نباید مقدار دستی را پاک کند
+    check("محصولی در هر دو سمت ردیف دارد", len(rows) == 2, len(rows))
+    exp_pv = round(25050 / 1000 * coef_p, 2)
+    check("مبلغ محصولی = تناژ × ضریب محصولی (نه صفر)",
+          all(abs(float(r["amount_afn"]) - exp_pv) < 0.01 for r in rows),
+          [(r["side"], r["amount_afn"]) for r in rows])
+    # تغییر دستی کاربر باید بعد از بازمحاسبه بماند
+    ex("UPDATE item_costs SET amount_afn=40000, manual=1 WHERE id=?", (rows[0]["id"],))
+    calc.apply_costs(iid)
+    keep = q("SELECT amount_afn FROM item_costs WHERE id=?", (rows[0]["id"],), one=True)
+    check("بازمحاسبه مقدار دستی محصولی را نگه می‌دارد", abs(float(keep["amount_afn"]) - 40000) < 0.01,
+          keep["amount_afn"])
     t2 = calc.item_totals(iid)
-    check("بازمحاسبه مقدار دستی محصولی را نگه می‌دارد", t2["afn_customer"] == t["afn_customer"] + 40000,
-          (t2["afn_customer"], t["afn_customer"]))
+    check("مقدار دستی در جمع سمت خودش می‌آید",
+          abs(t2["afn_customer"] - (t["afn_customer"] - exp_pv + 40000)) < 0.05,
+          (t2["afn_customer"], t["afn_customer"], exp_pv))
 
     print("۵) جمع فاکتور")
     ivo = q("SELECT * FROM invoices WHERE id=?", (inv,), one=True)
@@ -1012,6 +1025,174 @@ def main():
     ex("DELETE FROM contracts WHERE id=?", (_cid24,))
     check("نمونه بخش ۲۴ پاک شد",
           q("SELECT id FROM invoices WHERE number='SHEET24'", one=True) is None)
+
+    # ---- بخش ۲۵: ورود از اکسل — عدد فایل حاکم، اقلام قراردادی از قرارداد ----
+    _cu25 = q("SELECT id FROM accounts WHERE type='customer'", one=True)["id"]
+    _pr25 = q("SELECT id FROM accounts WHERE type='producer'", one=True)["id"]
+    _pd25 = q("SELECT id FROM products LIMIT 1", one=True)["id"]
+    _po25 = q("SELECT id FROM ports LIMIT 1", one=True)["id"]
+    _ct25 = {r["name"]: r for r in q("SELECT * FROM cost_types")}
+    _cid25 = ex("""INSERT INTO contracts(name,party_account_id,calc_type,barchalan_comm,sarraf_comm,
+                   freight_afn_per_kg,freight_usd_per_kg,license_comm_per_kg,misc_afn,misc_usd,
+                   cost_per_ton_usd,escort,bascule)
+                   VALUES('قرارداد اکسل',?,'by_cost',1500,0,1.3,0.02,0.005,1000,10,95,500,200)""", (_cu25,))
+    _inv25 = ex("INSERT INTO invoices(number,date,contract_id,producer_account_id) "
+                "VALUES('XLS25','1405/10/09',?,?)", (_cid25, _pr25))
+    _cells25 = [
+        [_ct25["کمیسیون بارچالان"]["id"], "customer", 9999],   # قرارداد باید ۱۵۰۰ بگذارد
+        [_ct25["کمیسیون جواز (فی کیلو)"]["id"], "customer", 7777],  # قرارداد
+        [_ct25["کرایه افغانی"]["id"], "customer", 8888],       # قرارداد
+        [_ct25["اسکورت"]["id"], "customer", 111],              # قرارداد → ۵۰۰
+        [_ct25["اسکورت"]["id"], "producer", 300],              # فایل → ۳۰۰
+        [_ct25["محصولی"]["id"], "customer", 69659],            # فایل
+        [_ct25["فواید عامه"]["id"], "customer", 51450],        # فایل
+        [_ct25["کنترل کیفیت"]["id"], "customer", 8346],        # فایل
+    ]
+    _rec25 = {"vals": {"date": "1405/10/09", "waybill_no": "77725", "plate": "24AB563",
+                       "product": "گاز مایع", "invoice": "XLS25"},
+              "fvals": {}, "cost_mode": True, "cells": _cells25,
+              "file_costs": [[c[0], c[1]] for c in _cells25],
+              "wbw": 25000, "pw": 25100, "waybill_no": "77725", "plate": "24AB563",
+              "date": "1405/10/09"}
+    _i25, _iv25, _new25 = server.import_one_row(_rec25, 1)
+
+    def _cell25(name, side):
+        r = q("""SELECT ic.* FROM item_costs ic JOIN cost_types ct ON ct.id=ic.cost_type_id
+                 WHERE ic.item_id=? AND ct.name=? AND ic.side=?""", (_i25, name, side), one=True)
+        return r
+    check("عدد فایل برای «محصولی» ثبت شد", abs(float(_cell25("محصولی", "customer")["amount_afn"]) - 69659) < 0.01)
+    check("عدد فایل برای «فواید عامه» ثبت شد",
+          abs(float(_cell25("فواید عامه", "customer")["amount_afn"]) - 51450) < 0.01)
+    check("کمیسیون بارچالان از قرارداد آمد نه فایل",
+          abs(float(_cell25("کمیسیون بارچالان", "customer")["amount_afn"]) - 1500) < 0.01,
+          _cell25("کمیسیون بارچالان", "customer")["amount_afn"])
+    check("کمیسیون جواز از قرارداد آمد",
+          abs(float(_cell25("کمیسیون جواز (فی کیلو)", "customer")["amount_afn"]) - 25100 * 0.005) < 0.01,
+          _cell25("کمیسیون جواز (فی کیلو)", "customer")["amount_afn"])
+    check("کرایه افغانی از قرارداد آمد",
+          abs(float(_cell25("کرایه افغانی", "customer")["amount_afn"]) - 25100 * 1.3) < 0.01)
+    check("اسکورت مشتری از قرارداد (۵۰۰) و محصول‌کننده از فایل (۳۰۰)",
+          abs(float(_cell25("اسکورت", "customer")["amount_afn"]) - 500) < 0.01
+          and abs(float(_cell25("اسکورت", "producer")["amount_afn"]) - 300) < 0.01,
+          (_cell25("اسکورت", "customer")["amount_afn"], _cell25("اسکورت", "producer")["amount_afn"]))
+    check("ستم باسکول از قرارداد آمد", abs(float(_cell25("باسکول", "customer")["amount_afn"]) - 200) < 0.01)
+    check("قلمی که نه در فایل است و نه قراردادی، صفر شد",
+          abs(float(_cell25("دوزبلاغ", "customer")["amount_afn"])) < 0.01)
+    check("ردیف باسکول سمت محصول‌کننده صفر (فایل ندارد)",
+          abs(float(_cell25("باسکول", "producer")["amount_afn"])) < 0.01)
+
+    # نقشه‌کردن ستون ناشناخته در پیش‌نمایش
+    _rec25b = {"vals": {"date": "1405/10/09", "waybill_no": "77726", "plate": "24AB564",
+                        "product": "گاز مایع", "invoice": "XLS25"},
+               "fvals": {}, "cost_mode": False, "cells": [], "file_costs": [],
+               "extra": {"7": "1234"}, "wbw": 25000, "pw": 25000,
+               "waybill_no": "77726", "plate": "24AB564", "date": "1405/10/09"}
+    server.apply_column_mapping(_rec25b, {"7": (_ct25["شب‌خواب"]["id"], "customer")})
+    check("ستون ناشناختهٔ نقشه‌شده به خانه هزینه تبدیل شد",
+          _rec25b["cost_mode"] and len(_rec25b["cells"]) == 1
+          and abs(_rec25b["cells"][0][2] - 1234) < 0.01, _rec25b["cells"])
+    _i25b, _ivb, _nb = server.import_one_row(_rec25b, 1)
+    _sb = q("""SELECT ic.amount_afn FROM item_costs ic JOIN cost_types ct ON ct.id=ic.cost_type_id
+               WHERE ic.item_id=? AND ct.name='شب‌خواب' AND ic.side='customer'""", (_i25b,), one=True)
+    check("مقدار ستون نقشه‌شده روی همان قلم ثبت شد", abs(float(_sb["amount_afn"]) - 1234) < 0.01)
+
+    # تشخیص نام ستون‌ها با تفاوت املا
+    for hdr, want in (("فیصدی مواد نفت", "فیصدی جنسی (کیلو)"), ("کمیشن جواز", "کمیسیون جواز (فی کیلو)"),
+                      ("متفرقه دالری", "متفرقه (دالری)"), ("فمن 60 پول", "ف.م.ن 60 پول"),
+                      ("فی تن دالری", "هزینه فی تن (دالری)")):
+        _m = server.match_cost_header(hdr)
+        check("ستون «%s» درست شناخته شد" % hdr, _m is not None and _m[0]["name"] == want,
+              _m[0]["name"] if _m else None)
+    _m2 = server.match_cost_header("اسکورت (محصول‌کننده)")
+    check("ستون «(محصول‌کننده)» سمت محصول‌کننده می‌شود", _m2 and _m2[1] == "producer", _m2)
+
+    # خانه فی تن: عدد فایل مبلغ است، ضریب از آن ساخته می‌شود
+    _pt = _ct25["هزینه فی تن (دالری)"]
+    server.set_cost_cell(_i25, _pt, "customer", 2375)
+    _pr = q("""SELECT ic.* FROM item_costs ic JOIN cost_types ct ON ct.id=ic.cost_type_id
+               WHERE ic.item_id=? AND ct.name='هزینه فی تن (دالری)' AND ic.side='customer'""",
+            (_i25,), one=True)
+    check("خانه فی تن: ضریب از مبلغ فایل حساب شد", abs(float(_pr["coef"]) - 2375 / 25.1) < 0.01, _pr["coef"])
+    _amt, _cf = calc.per_ton_amount(_pr, 25100)
+    check("مبلغ فی تن همان عدد فایل ماند", abs(_amt - 2375) < 0.01, _amt)
+
+    ex("DELETE FROM item_costs WHERE item_id IN (?,?)", (_i25, _i25b))
+    ex("DELETE FROM item_field_values WHERE item_id IN (?,?)", (_i25, _i25b))
+    ex("DELETE FROM items WHERE id IN (?,?)", (_i25, _i25b))
+    ex("DELETE FROM invoices WHERE id=?", (_inv25,))
+    ex("DELETE FROM contracts WHERE id=?", (_cid25,))
+
+    # ---- بخش ۲۶: جمع فاکتور = جمع تانکرها + مصارف فاکتور + ترانشیپ ----
+    _cu26 = q("SELECT id FROM accounts WHERE type='customer'", one=True)["id"]
+    _pr26 = q("SELECT id FROM accounts WHERE type='producer'", one=True)["id"]
+    _pd26 = q("SELECT id FROM products LIMIT 1", one=True)["id"]
+    _po26 = q("SELECT id FROM ports LIMIT 1", one=True)["id"]
+    _cid26 = ex("""INSERT INTO contracts(name,party_account_id,calc_type,barchalan_comm,
+                   freight_afn_per_kg,license_comm_per_kg,cost_per_ton_usd)
+                   VALUES('قرارداد جمع',?,'by_cost',1500,1.3,0.005,0)""", (_cu26,))
+    _inv26 = ex("INSERT INTO invoices(number,date,contract_id,producer_account_id) "
+                "VALUES('SUM26','1405/10/11',?,?)", (_cid26, _pr26))
+    _it26 = ex("""INSERT INTO items(invoice_id,date,waybill_no,plate,product_id,port_id,
+                   producer_account_id,waybill_weight,product_weight,liters)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+               (_inv26, "1405/10/11", "99926", "24AB726", _pd26, _po26, _pr26, 25000, 25100, 25100))
+    calc.apply_costs(_it26)
+    ex("""INSERT INTO invoice_expenses(invoice_id,date,cost_type_id,side,amount_afn,amount_usd,note)
+          VALUES(?,?,?,?,?,?,?)""", (_inv26, "1405/10/11", types["اسکورت"]["id"], "customer", 2500, 0, "بارگیری"))
+    _tr26 = ex("INSERT INTO tranships(invoice_id,date,plate,weight,note) VALUES(?,?,?,?,?)",
+               (_inv26, "1405/10/11", "34TR99", 12000, "ترانشیپ"))
+    ex("INSERT INTO tranship_costs(tranship_id,cost_type_id,side,amount_afn,amount_usd) VALUES(?,?,?,?,?)",
+       (_tr26, types["باسکول"]["id"], "customer", 1400, 0))
+    ex("INSERT INTO tranship_costs(tranship_id,cost_type_id,side,amount_afn,amount_usd) VALUES(?,?,?,?,?)",
+       (_tr26, types["باسکول"]["id"], "producer", 900, 0))
+    calc.recalc_invoice(_inv26)
+    for _inv in q("SELECT * FROM invoices WHERE id=?", (_inv26,)):
+        _its = q("SELECT id, product_weight FROM items WHERE invoice_id=? AND COALESCE(deleted_at,'')=''",
+                 (_inv["id"],))
+        _s = dict(afn_c=0, usd_c=0, afn_p=0, usd_p=0, kg=0, phys=0)
+        for _it in _its:
+            _t = calc.item_totals(_it["id"])
+            _s["afn_c"] += _t["afn_customer"]; _s["usd_c"] += _t["usd_customer"]
+            _s["afn_p"] += _t["afn_producer"]; _s["usd_p"] += _t["usd_producer"]
+            _s["phys"] += _t["phys_kg"]
+            _s["kg"] += float(_it["product_weight"] or 0)
+        for _r in q("SELECT * FROM invoice_expenses WHERE invoice_id=?", (_inv["id"],)):
+            _sdk = "c" if _r["side"] == "customer" else "p"
+            _s["afn_" + _sdk] += float(_r["amount_afn"] or 0)
+            _s["usd_" + _sdk] += float(_r["amount_usd"] or 0)
+        for _tr in q("SELECT id FROM tranships WHERE invoice_id=?", (_inv["id"],)):
+            for _r in q("SELECT * FROM tranship_costs WHERE tranship_id=?", (_tr["id"],)):
+                _sdk = "c" if _r["side"] == "customer" else "p"
+                _s["afn_" + _sdk] += float(_r["amount_afn"] or 0)
+                _s["usd_" + _sdk] += float(_r["amount_usd"] or 0)
+        check("جمع فاکتور %s = جمع تانکرها + مصارف + ترانشیپ (افغانی مشتری)" % _inv["number"],
+              abs(float(_inv["total_afn_customer"] or 0) - round(_s["afn_c"], 2)) < 0.02,
+              (_inv["total_afn_customer"], round(_s["afn_c"], 2)))
+        check("جمع فاکتور %s = جمع تانکرها (دالری مشتری)" % _inv["number"],
+              abs(float(_inv["total_usd_customer"] or 0) - round(_s["usd_c"], 2)) < 0.02,
+              (_inv["total_usd_customer"], round(_s["usd_c"], 2)))
+        check("جمع فاکتور %s = جمع تانکرها (سمت محصول‌کننده)" % _inv["number"],
+              abs(float(_inv["total_afn_producer"] or 0) - round(_s["afn_p"], 2)) < 0.02
+              and abs(float(_inv["total_usd_producer"] or 0) - round(_s["usd_p"], 2)) < 0.02)
+        check("وزن و بدهی جنسی فاکتور %s درست است" % _inv["number"],
+              abs(float(_inv["total_kg"] or 0) - round(_s["kg"], 2)) < 0.02
+              and abs(float(_inv["total_phys_kg"] or 0) - round(_s["phys"], 3)) < 0.01)
+    _t26 = calc.item_totals(_it26)
+    _i26 = q("SELECT * FROM invoices WHERE id=?", (_inv26,), one=True)
+    check("مصرف فاکتور (۲٬۵۰۰) روی جمع مشتری نشست",
+          abs(float(_i26["total_afn_customer"]) - round(_t26["afn_customer"] + 2500 + 1400, 2)) < 0.02,
+          (_i26["total_afn_customer"], _t26["afn_customer"]))
+    check("هزینه ترانشیپ سمت محصول‌کننده روی جمع نشست",
+          abs(float(_i26["total_afn_producer"]) - round(_t26["afn_producer"] + 900, 2)) < 0.02,
+          (_i26["total_afn_producer"], _t26["afn_producer"]))
+    ex("DELETE FROM tranship_costs WHERE tranship_id=?", (_tr26,))
+    ex("DELETE FROM tranships WHERE id=?", (_tr26,))
+    ex("DELETE FROM invoice_expenses WHERE invoice_id=?", (_inv26,))
+    ex("DELETE FROM item_costs WHERE item_id=?", (_it26,))
+    ex("DELETE FROM items WHERE id=?", (_it26,))
+    ex("DELETE FROM invoices WHERE id=?", (_inv26,))
+    ex("DELETE FROM contracts WHERE id=?", (_cid26,))
+    check("نمونه بخش ۲۶ پاک شد", q("SELECT id FROM invoices WHERE number='SUM26'", one=True) is None)
 
     print()
     if fails:

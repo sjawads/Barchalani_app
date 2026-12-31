@@ -503,7 +503,8 @@ APP_JS = r"""
       var r = btn.getBoundingClientRect();
       var vw = (window.visualViewport && window.visualViewport.width) || window.innerWidth;
       var H = vh();
-      var w = Math.max(Math.min(r.width, vw - 16), Math.min(230, vw - 16));
+      var wide = sel.getAttribute('data-ss-wide') === '1';
+      var w = Math.max(Math.min(r.width, vw - 16), Math.min(wide ? 440 : 230, vw - 16));
       pop.style.width = w + 'px';
       pop.style.left = Math.max(8, Math.min(r.left, vw - w - 8)) + 'px';
       var h = Math.min(list.scrollHeight + 92, H * 0.7);
@@ -2194,7 +2195,8 @@ def account_balance(aid):
 
 
 # ---------------- کالاها ----------------
-PROD_FIELDS = [("coef_product", "ضریب محصول"), ("coef_60", "ضریب فیصدی 60 پول / جنسی"),
+PROD_FIELDS = [("coef_product", "ضریب محصول (مبلغ هر تن — محصولی = تناژ × همین عدد)"),
+               ("coef_60", "ضریب فیصدی 60 پول / جنسی"),
                ("coef_20", "ضریب فیصدی 20 پول"), ("coef_qc", "ضریب کنترل کیفیت"),
                ("coef_transport", "ضریب ترانسپورت"), ("customs_price", "قیمت بار در گمرک"),
                ("customs_rate", "نرخ ارز گمرک"), ("market_price", "قیمت بار در بازار")]
@@ -2206,12 +2208,13 @@ def h_products(c):
         return r
     rows = []
     for p in q("SELECT * FROM products ORDER BY name"):
-        rows.append(dict(name=esc(p["name"]),
+        rows.append(dict(name=esc(p["name"]), cp=money(p["coef_product"]),
                          f60=p["coef_60"], f20=p["coef_20"], qc=p["coef_qc"],
                          tr=p["coef_transport"], mk=money(p["market_price"]),
                          act='<a class="btn sm gray" href="/products/edit/%d">ویرایش</a>' % p["id"]))
     body = ('<h1>کالاها و ضرایب تعرفه</h1>' + rows_to_table(
-        rows, [("name", "کالا"), ("f60", "ضریب 60 پول", "num"), ("f20", "ضریب 20 پول", "num"),
+        rows, [("name", "کالا"), ("cp", "ضریب محصولی", "num"),
+               ("f60", "ضریب 60 پول", "num"), ("f20", "ضریب 20 پول", "num"),
                ("qc", "ضریب کنترل کیفیت", "num"), ("tr", "ضریب ترانسپورت", "num"),
                ("mk", "قیمت بازار", "num"), ("act", "", "", True)])
         + '<div class="actions"><a class="btn" href="/products/new">کالای جدید</a></div>')
@@ -3614,6 +3617,34 @@ def h_item_field_delete(c):
     return msg_ok(c, "/items/fields", "فیلد حذف شد.")
 
 
+def invoice_options(only_open=True, limit=400):
+    """گزینه‌های «انتخاب فاکتور» با نام شرکت، تعداد تانکر، تاریخ و شرح فاکتور.
+
+    متن گزینه در جستجوی همین کادر جستجو می‌شود، پس با نام شرکت هم می‌توان فاکتور را پیدا کرد.
+    """
+    cond = " WHERE v.closed=0" if only_open else ""
+    sql = ("""SELECT v.id, v.number, v.date, COALESCE(v.note,'') note,
+                     COALESCE((SELECT name FROM accounts WHERE id=ct.party_account_id),'') customer,
+                     COALESCE((SELECT name FROM accounts WHERE id=v.producer_account_id),'') producer,
+                     (SELECT COUNT(*) FROM items i WHERE i.invoice_id=v.id
+                        AND COALESCE(i.deleted_at,'')='') n
+              FROM invoices v LEFT JOIN contracts ct ON ct.id=v.contract_id""" + cond +
+           " ORDER BY v.id DESC LIMIT ?")
+    out = []
+    for r in q(sql, (limit,)):
+        parts = [r["number"]]
+        if r["customer"]:
+            parts.append(r["customer"])
+        if r["n"]:
+            parts.append("%d تانکر" % r["n"])
+        if r["date"]:
+            parts.append(r["date"])
+        if r["note"]:
+            parts.append(r["note"][:40])
+        out.append((r["id"], " · ".join(parts)))
+    return out
+
+
 def new_invoice_panel():
     """پنل «ایجاد فاکتور جدید برای تانکرهای انتخاب‌شده» در فهرست تانکرها."""
     cons = q("SELECT id,name FROM contracts WHERE closed=0 ORDER BY name")
@@ -3777,17 +3808,17 @@ def h_items(c):
                    '<span class="mut">تانکرهای انتخاب‌شده:</span>'
                    '<select name="action" style="width:auto">' + act_opts + '</select>'
                    + ("" if trash else
-                      '<select name="target" id="bulk-target" style="width:auto" onchange="return bkNewInv(this)">'
-                      '<option value="">— فاکتور مقصد —</option>%s'
+                      '<select name="target" id="bulk-target" style="width:auto" data-ss-wide="1" '
+                      'onchange="return bkNewInv(this)">'
+                      '<option value="">— فاکتور مقصد (با نام شرکت جستجو کنید) —</option>%s'
                       '<option value="__new__">＋ ایجاد فاکتور جدید…</option></select>')
                    + '<button class="btn gray sm" name="do" value="export" title="همه مشخصات و هزینه‌ها">'
                      'خروجی اکسل انتخاب‌شده‌ها</button>'
                    + '<button class="btn">اجرا</button></form>')
         bulk = bar_tpl % (sc_inv, sc_free, esc(back_url)) if trash else bar_tpl % (
             sc_inv, sc_free, esc(back_url),
-            "".join('<option value="%d">%s</option>' % (r["id"], esc(r["number"]))
-                    for r in q("SELECT id,number FROM invoices WHERE closed=0 "
-                               "ORDER BY id DESC LIMIT 200")))
+            "".join('<option value="%d">%s</option>' % (iid, esc(lbl))
+                    for iid, lbl in invoice_options()))
         if trash:
             bulk += ('<form method="post" action="/items/bulk" class="actions" '
                      'onsubmit="return confirm(\'همه %d تانکرِ سطل بازیافت بازگردانده شوند؟\')">'
@@ -3856,9 +3887,7 @@ def item_form(it=None, invoice_id=None):
     inv_row = q("SELECT * FROM invoices WHERE id=?", (int(inv_id),), one=True) if inv_id else None
     # اگر از داخل یک فاکتور ثبت می‌شود، فاکتور/مشتری/محصول‌کننده دوباره پرسیده نمی‌شود
     pin_invoice = bool(inv_row) and not it.get("id")
-    inv_opts = [("", "— بدون فاکتور (ثبت از مرز) —")] + [
-        (r["id"], "%s — %s" % (r["number"], acc_name(r["producer_account_id"]) or "بدون محصول‌کننده"))
-        for r in q("SELECT * FROM invoices WHERE closed=0 ORDER BY id DESC LIMIT 200")]
+    inv_opts = [("", "— بدون فاکتور (ثبت از مرز) —")] + invoice_options()
     fields = []
     if pin_invoice:
         con = q("SELECT * FROM contracts WHERE id=?", (inv_row["contract_id"],), one=True) if inv_row["contract_id"] else None
@@ -6161,9 +6190,90 @@ def import_field_map():
     return {norm_key(d["name"]): d["id"] for d in item_field_defs(active_only=False)}
 
 
+# نام‌های دیگری که در فایل‌های اکسل برای همان اقلام هزینه به کار می‌رود
+COST_HEADER_ALIASES = {
+    "فیصدی مواد نفت": "physical", "فیصد مواد نفت": "physical", "درصد مواد نفت": "physical",
+    "فیصدی جنسی": "physical", "فیصدی جنس": "physical", "جنسی": "physical",
+    "فواید عامه": "fawaed", "فایده عامه": "fawaed", "فواید عام": "fawaed",
+    "فمن 60 پول": "fnm60cash", "ف م ن 60 پول": "fnm60cash", "فمن60": "fnm60cash",
+    "فمن 20 پول": "fnm20", "ف م ن 20 پول": "fnm20", "فمن20": "fnm20",
+    "کنترل کیفیت": "qc", "کنترول کیفیت": "qc", "کنترول": "qc",
+    "دوزبلاغ": "dozbolagh", "دوز بلاغ": "dozbolagh", "دزبلاغ": "dozbolagh",
+    "ترانسپورت": "transport", "ترانسپرت": "transport", "ترانسپور": "transport",
+    "کرایه افغانی": "freight_afn", "کرایه دالری": "freight_usd",
+    "کمیسیون جواز": "license_kg", "کمیشن جواز": "license_kg", "کمیسیون جواز فی کیلو": "license_kg",
+    "کمیسیون بارچالان": "contract_afn", "کمیشن بارچالان": "contract_afn",
+    "بارچالان": "contract_afn",
+    "متفرقه افغانی": "contract_afn_misc", "متفرقه دالری": "contract_usd",
+    "کمیسیون صراف": "sarraf", "صراف": "sarraf", "کمیشن صراف": "sarraf",
+    "هزینه فی تن دالری": "per_ton_usd", "فی تن دالری": "per_ton_usd", "فی تن دالر": "per_ton_usd",
+    "هزینه فی تن افغانی": "per_ton_afn", "فی تن افغانی": "per_ton_afn",
+    "اسکورت": "contract_escort", "باسکول": "contract_bascule", "باسکل": "contract_bascule",
+    "محصولی": "product_value", "قیمت محصولی": "product_value", "مبلغ محصولی": "product_value",
+}
+_ALIAS_N = {}
+
+
+def _alias_map():
+    """نسخه نرمال‌شده جدول نام‌های جایگزین (یک‌بار ساخته می‌شود)."""
+    if not _ALIAS_N:
+        for k, v in COST_HEADER_ALIASES.items():
+            _ALIAS_N[norm_key(k)] = v
+    return _ALIAS_N
+
+
+PRODUCER_SUFFIX_N = ["سمت محصول‌کننده", "محصول‌کننده", "محصول کننده"]
+
+
+def match_cost_header(header):
+    """ستون فایل را به (نوع هزینه، سمت) وصل می‌کند؛ None = نشناخت.
+
+    تحمل تفاوت‌ها: کمیشن/کمیسیون، دالری/دلاری، پرانتز، «(محصول‌کننده)»،
+    نام‌های مترادف و تطبیق واژه‌ای (مثلاً «کمیسیون جواز» با «کمیسیون جواز (فی کیلو)»).
+    """
+    nk = norm_key(header)
+    if not nk:
+        return None
+    side = None
+    for suf in PRODUCER_SUFFIX_N:
+        sn = norm_key(suf)
+        if nk == sn:
+            return None
+        if nk.endswith(" " + sn):
+            side, nk = "producer", nk[: -(len(sn) + 1)].strip()
+            break
+    m = import_cost_map()
+    t = m.get(nk)
+    if t:
+        return (t[0], side) if side else t
+    rules = {r["rule"]: r for r in q("SELECT * FROM cost_types WHERE active=1") if r["rule"]}
+    rule = _alias_map().get(nk)
+    if rule and rule in rules:
+        ct = rules[rule]
+        sd = side or ("customer" if ct["side"] in ("customer", "both") else ct["side"])
+        return ct, sd
+    # تطبیق واژه‌ای: همه واژه‌های نام کوتاه‌تر داخل نام دیگر باشد
+    if len(nk) < 5:
+        return None
+    toks = set(nk.split())
+    best = None
+    for ct in q("SELECT * FROM cost_types WHERE active=1"):
+        base = norm_key(ct["name"])
+        bt = set(base.split())
+        if not bt or len(base) < 5:
+            continue
+        if bt <= toks or toks <= bt:
+            if best is None or len(bt) > len(best[0]):
+                best = (bt, ct)
+    if best:
+        ct = best[1]
+        sd = side or ("customer" if ct["side"] in ("customer", "both") else ct["side"])
+        return ct, sd
+    return None
+
+
 def detect_roles(header):
     """برای هر ستون مشخص می‌کند فیلد مشخصات تانکر است، فیلد کاتالوگ یا ستون هزینه."""
-    cmap = import_cost_map()
     fmap = import_field_map()
     roles = []
     for h in header:
@@ -6172,32 +6282,41 @@ def detect_roles(header):
             roles.append(("f", ITEM_HDR_ALIASES[nk]))
         elif nk in fmap:
             roles.append(("v", fmap[nk]))
-        elif nk in cmap:
-            roles.append(("c", cmap[nk]))
         else:
-            roles.append(None)
+            cm = match_cost_header(h)
+            roles.append(("c", cm) if cm else None)
     return roles
 
 
 def set_cost_cell(iid, ct, side, num):
-    """یک خانه هزینه را ثبت می‌کند (دستی) — بر اساس واحد پول نوع هزینه."""
+    """یک خانه هزینه را ثبت می‌کند (دستی) — بر اساس واحد پول نوع هزینه.
+
+    برای اقلام «فی تن» عددِ فایل مبلغ کل است نه ضریب؛ پس ضریب از آن حساب می‌شود
+    (= مبلغ ÷ تناژ) تا جمع تانکر همان عدد فایل بماند.
+    """
     cur = q("SELECT * FROM item_costs WHERE item_id=? AND cost_type_id=? AND side=?",
             (iid, ct["id"], side), one=True)
     afn = (cur["amount_afn"] if cur else 0) or 0
     usd = (cur["amount_usd"] if cur else 0) or 0
     kg = (cur["qty_kg"] if cur else 0) or 0
+    coef = float(cur["coef"] or 0) if cur else 0.0
     if ct["currency"] == "USD":
         usd = num
     elif ct["currency"] == "KG":
         kg = num
     else:
         afn = num
+    if ct["rule"] in calc.PT_RULES:
+        it = q("SELECT * FROM items WHERE id=?", (iid,), one=True)
+        w = calc.base_weight(it) if it else 0
+        coef = round(num / (w / calc.TON), 6) if w else 0.0
     if cur:
-        ex("UPDATE item_costs SET amount_afn=?, amount_usd=?, qty_kg=?, manual=1 WHERE id=?",
-           (afn, usd, kg, cur["id"]))
+        ex("""UPDATE item_costs SET amount_afn=?, amount_usd=?, qty_kg=?, coef=?, manual=1,
+              placeholder=0, in_total=1 WHERE id=?""", (afn, usd, kg, coef, cur["id"]))
     else:
-        ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual)
-              VALUES(?,?,?,?,?,?,1)""", (iid, ct["id"], side, afn, usd, kg))
+        ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,coef,
+              manual,in_total,placeholder) VALUES(?,?,?,?,?,?,?,1,1,0)""",
+           (iid, ct["id"], side, afn, usd, kg, coef))
 
 
 def h_items_import(c):
@@ -6212,11 +6331,12 @@ def h_items_import(c):
             ' ستون هزینه آماده است؛ ستون‌هایی که آخرشان «(محصول‌کننده)» دارد به سمت محصول‌کننده می‌رود).</p>'
             '<p class="mut">ستون‌های «کاتالوگ مشخصات تانکر» (مثل پلیت ترانشیپ) هم اگر با همان نام در '
             'سربرگ باشند شناسایی و در مشخصات تانکر ثبت می‌شوند.</p>'
-            '<p class="mut">اگر فایل ستون هزینه داشته باشد، همان مقادیر فایل حاکم است و هر هزینه‌ای که '
-            'خانه‌اش خالی باشد <b>صفر</b> ثبت می‌شود (نه محاسبه خودکار). در صفحه پیش‌نمایش می‌توانید با یک تیک، '
-            'برای همان فایل «ستون‌های خالی خودکار محاسبه شوند» را انتخاب کنید. فقط وقتی فایل هیچ ستون هزینه‌ای '
-            'نداشته باشد، هزینه‌ها خودکار محاسبه می‌شوند. اگر «شماره_بارنامه» از قبل موجود باشد، '
-            'همان تانکر <b>به‌روزرسانی</b> می‌شود (تانکر تکراری ساخته نمی‌شود).</p>'
+            '<p class="mut">اگر فایل ستون هزینه داشته باشد، <b>همان مقادیر فایل</b> ثبت می‌شود و خانه خالی '
+            '<b>صفر</b> می‌شود (نه محاسبه خودکار). فقط اقلامی که در قرارداد توافق شده‌اند — کرایه افغانی/دالری، '
+            'کمیسیون جواز، کمیسیون بارچالان، کمیسیون صراف، متفرقه افغانی/دالری، هزینه فی تن دالری/افغانی، '
+            'اسکورت و باسکول — از قرارداد گرفته می‌شوند. ستون‌هایی که نامشان شناخته نشود در صفحه پیش‌نمایش '
+            'نشان داده می‌شوند و خودتان می‌گویید هر کدام کدام قلم هزینه است. اگر «شماره_بارنامه» از قبل موجود '
+            'باشد، همان تانکر <b>به‌روزرسانی</b> می‌شود (تانکر تکراری ساخته نمی‌شود).</p>'
             '<div class="actions"><a class="btn" href="/items/import/sample.xlsx">فایل نمونه (با داده)</a>'
             '<a class="btn gray" href="/items/template.xlsx">قالب اکسل (با هزینه‌ها)</a>'
             '<a class="btn gray" href="/items/template.csv">قالب CSV</a></div>'
@@ -6267,12 +6387,15 @@ def parse_import_rows(rows):
     for n, row in enumerate(data, start=start_line):
         if not row or not any(str(x).strip() for x in row):
             continue
-        vals, cells, fvals = {}, [], {}
+        vals, cells, fvals, extra = {}, [], {}, {}
         for i, role in enumerate(roles):
-            if not role or i >= len(row):
+            if i >= len(row):
                 continue
             txt = str(row[i]).strip()
             if not txt:
+                continue
+            if role is None:
+                extra[str(i)] = txt          # ستون ناشناخته: برای نقشه‌کردن دستی
                 continue
             if role[0] == "f":
                 vals[role[1]] = txt
@@ -6285,7 +6408,7 @@ def parse_import_rows(rows):
                 except ValueError:
                     pass
         rec = {"line": n, "vals": vals, "fvals": fvals, "cells": cells, "errors": [],
-               "cost_mode": cost_mode, "file_costs": file_costs}
+               "cost_mode": cost_mode, "file_costs": file_costs, "extra": extra}
         try:
             rec["date"] = J.fmt(J.parse(vals.get("date", "")))
         except Exception:
@@ -6308,6 +6431,81 @@ def parse_import_rows(rows):
         rec["n_cells"] = len(cells)
         out.append(rec)
     return out
+
+
+def item_contract(iid):
+    """قراردادِ تانکر (از فاکتورِ آن) و ردیف تانکر."""
+    it = q("SELECT * FROM items WHERE id=?", (iid,), one=True)
+    if not it or not it["invoice_id"]:
+        return None, it
+    inv = q("SELECT contract_id FROM invoices WHERE id=?", (it["invoice_id"],), one=True)
+    con = q("SELECT * FROM contracts WHERE id=?", (inv["contract_id"],), one=True) \
+        if inv and inv["contract_id"] else None
+    return con, it
+
+
+def is_contract_row(rule, side, contract):
+    """آیا قیمت این ردیف باید از قرارداد گرفته شود؟"""
+    if not contract:
+        return False
+    if rule in calc.CONTRACT_RULES:
+        return True
+    if rule in calc.CONTRACT_RULES_CUSTOMER_ONLY and side == "customer":
+        return True
+    return False
+
+
+def zero_cost_row(rid):
+    ex("UPDATE item_costs SET amount_afn=0, amount_usd=0, qty_kg=0, coef=0, manual=1, "
+       "placeholder=0, in_total=1 WHERE id=?", (rid,))
+
+
+def apply_import_costs(iid, rec, autofill=False):
+    """هزینه‌های یک تانکر را از فایل اکسل ثبت می‌کند.
+
+    قاعده (خواسته کاربر):
+    • هر قلمی که ستونش در فایل هست، **دقیقاً همان عدد فایل** ثبت می‌شود (خالی = صفر).
+    • اقلامی که در قرارداد توافق شده‌اند (کرایه افغانی/دالری، کمیسیون جواز، کمیسیون بارچالان،
+      کمیسیون صراف، متفرقه افغانی/دالری، هزینه فی تن دالری/افغانی، اسکورت، باسکول)
+      **همیشه از قرارداد** گرفته می‌شوند، مگر اینکه کاربر بعد از ثبت دستی عوض کند.
+    • autofill=True: اقلامی که نه در فایل و نه در قرارداد هستند، خودکار محاسبه شوند.
+    """
+    contract, _it = item_contract(iid)
+    cells = {}
+    for c3 in (rec.get("cells") or []):
+        try:
+            cells[(int(c3[0]), c3[1])] = float(c3[2])
+        except (TypeError, ValueError, IndexError):
+            continue
+    file_cols = set()
+    for fc in (rec.get("file_costs") or []):
+        try:
+            file_cols.add((int(fc[0]), fc[1]))
+        except (TypeError, ValueError, IndexError):
+            continue
+    rows = q("""SELECT ic.id, ic.cost_type_id, ic.side, COALESCE(ct.rule,'') rule
+                FROM item_costs ic LEFT JOIN cost_types ct ON ct.id=ic.cost_type_id
+                WHERE ic.item_id=?""", (iid,))
+    seen = set()
+    for r in rows:
+        key = (int(r["cost_type_id"]), r["side"])
+        seen.add(key)
+        if is_contract_row(r["rule"], r["side"], contract):
+            # از قرارداد پر شده است؛ عدد فایل روی آن نوشته نمی‌شود
+            ex("UPDATE item_costs SET manual=0, placeholder=0, in_total=1 WHERE id=?", (r["id"],))
+            continue
+        if key in cells:
+            ct = q("SELECT * FROM cost_types WHERE id=?", (r["cost_type_id"],), one=True)
+            if ct:
+                set_cost_cell(iid, ct, r["side"], cells[key])
+        elif not autofill:
+            zero_cost_row(r["id"])
+    for (ct_id, side), num in cells.items():
+        if (ct_id, side) in seen:
+            continue
+        ct = q("SELECT * FROM cost_types WHERE id=?", (ct_id,), one=True)
+        if ct:
+            set_cost_cell(iid, ct, side, num)
 
 
 def import_one_row(rec, user_id):
@@ -6353,30 +6551,17 @@ def import_one_row(rec, user_id):
                   owner["id"] if owner else None,
                   inv["producer_account_id"] if inv else None,
                   wbw, pw, liters, vals.get("origin", ""), vals.get("note", ""), user_id))
-        calc.apply_costs(iid)          # ساخت کامل ردیف‌های هزینه
         is_new = True
+    # ردیف‌های خودکار همیشه از نو ساخته می‌شوند (ردیف‌های دستی دست‌نخورده می‌مانند)
+    calc.apply_costs(iid)
     if rec.get("cost_mode"):
-        # فقط ستون‌های هزینه‌ای که در فایل وجود دارند و خالی مانده‌اند صفر می‌شوند؛
-        # بقیه هزینه‌ها (که ستونشان در فایل نیست) مثل قبل خودکار محاسبه می‌شوند.
-        for ct_id, side in (rec.get("file_costs") or []):
-            cur = q("SELECT id FROM item_costs WHERE item_id=? AND cost_type_id=? AND side=?",
-                    (iid, ct_id, side), one=True)
-            if cur:
-                ex("""UPDATE item_costs SET amount_afn=0, amount_usd=0, qty_kg=0, manual=1
-                      WHERE id=?""", (cur["id"],))
-            else:
-                ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual)
-                      VALUES(?,?,?,0,0,0,1)""", (iid, ct_id, side))
+        apply_import_costs(iid, rec, autofill=bool(rec.get("autofill")))
     for fid, fval in fvals.items():
         cur = q("SELECT id FROM item_field_values WHERE item_id=? AND field_id=?", (iid, fid), one=True)
         if cur:
             ex("UPDATE item_field_values SET value=? WHERE id=?", (fval, cur["id"]))
         else:
             ex("INSERT INTO item_field_values(item_id,field_id,value) VALUES(?,?,?)", (iid, fid, fval))
-    for ct_id, side, num in rec["cells"]:
-        ct = q("SELECT * FROM cost_types WHERE id=?", (ct_id,), one=True)
-        if ct:
-            set_cost_cell(iid, ct, side, num)
     row = q("SELECT invoice_id FROM items WHERE id=?", (iid,), one=True)
     return iid, (row["invoice_id"] if row else None), is_new
 
@@ -6401,10 +6586,71 @@ def h_items_import_post(c):
     ex("DELETE FROM import_batches WHERE created_at < datetime('now','-1 day')")
     token = secrets.token_hex(10)
     pin = c.gi("pin_invoice") or None      # ورود داخل یک فاکتور مشخص
-    payload = {"rows": parsed, "pin": pin} if pin else parsed
+    payload = {"rows": parsed, "pin": pin, "unknown": unknown_cost_columns(rows)}
     ex("INSERT INTO import_batches(token,kind,payload) VALUES(?,?,?)",
        (token, "items", json.dumps(payload, ensure_ascii=False)))
     return ("redirect", "/items/import/preview?t=" + token)
+
+
+def _looks_number(txt):
+    try:
+        float(db_text_number(txt).replace("٫", "."))
+        return True
+    except ValueError:
+        return False
+
+
+def unknown_cost_columns(rows):
+    """ستون‌هایی که نه مشخصات تانکرند و نه قلم هزینه شناخته‌شده، ولی عدد دارند.
+
+    این‌ها در پیش‌نمایش نشان داده می‌شوند تا کاربر خودش بگوید هر ستون کدام قلم هزینه است
+    (دلیل اصلی «قیمت‌های فایل ثبت نمی‌شد» همین ستون‌های ناشناخته بود).
+    """
+    header = [str(x) for x in rows[0]]
+    roles = detect_roles(header)
+    start = 1 if sum(1 for x in roles if x) >= 2 else 0
+    if not start:
+        return []
+    out = []
+    for i, h in enumerate(header):
+        if i < len(roles) and roles[i]:
+            continue
+        vals = []
+        for r in rows[start:start + 40]:
+            if i < len(r) and str(r[i]).strip():
+                vals.append(str(r[i]).strip())
+        if not vals:
+            continue
+        if not any(_looks_number(v) for v in vals):
+            continue
+        out.append({"i": i, "h": header[i] or ("ستون %d" % (i + 1)), "v": "، ".join(vals[:3])})
+    return out
+
+
+def unknown_cols_panel(pay):
+    """پنل «این ستون‌های فایل را به کدام قلم هزینه وصل کنم؟»"""
+    unk = (pay.get("unknown") if isinstance(pay, dict) else None) or []
+    if not unk:
+        return ""
+    opts = ['<option value="">— نادیده بگیر —</option>']
+    for t in q("SELECT * FROM cost_types WHERE active=1 ORDER BY sort,id"):
+        sides = ["customer", "producer"] if t["side"] == "both" else [t["side"]]
+        for sd in sides:
+            opts.append('<option value="%d|%s">%s — سمت %s (واحد %s)</option>'
+                        % (t["id"], sd, esc(t["name"]),
+                           "مشتری" if sd == "customer" else "محصول‌کننده",
+                           {"AFN": "افغانی", "USD": "دالری", "KG": "کیلو"}.get(t["currency"], t["currency"])))
+    opt_html = "".join(opts)
+    rows = "".join(
+        '<tr><td>%s</td><td class="mut" style="direction:ltr;text-align:left">%s</td>'
+        '<td><select name="map_%d" style="width:auto;max-width:100%%">%s</select></td></tr>'
+        % (esc(u["h"]), esc(u["v"]), int(u["i"]), opt_html) for u in unk)
+    return ('<div class="card"><h2>ستون‌هایی که خودکار شناخته نشدند (%d)</h2>'
+            '<p class="mut">این ستون‌ها در فایل عدد دارند ولی نامشان با هیچ قلم هزینه‌ای جور نشد. '
+            'قلم هزینه‌اش را انتخاب کنید تا مقدار فایل روی همان قلم بنشیند؛ اگر «نادیده بگیر» بماند، '
+            'هیچ چیزی از این ستون ثبت نمی‌شود.</p>'
+            '<table class="tbl"><tr><th>نام ستون در فایل</th><th>نمونه مقدار</th><th>کدام قلم هزینه؟</th></tr>'
+            '%s</table></div>' % (len(unk), rows))
 
 
 def h_items_import_preview(c):
@@ -6451,9 +6697,12 @@ def h_items_import_preview(c):
                         {"number": str(pin)})["number"]))
     body = ('<h1>پیش‌نمایش ورود گروهی تانکرها</h1><div class="card">' + head +
             '<p class="mut">هیچ چیزی هنوز ثبت نشده است. سطرهایی را که نمی‌خواهید وارد کنید، تیک‌شان را بردارید '
-            'و بعد «ورود» را بزنید. سطرهای ناقص (بدون پلاک یا وزن یا با تاریخ نادرست) خودکار غیرفعال‌اند. '
-            'قاعده پیش‌فرض: هر ستون هزینه‌ای که در فایل خالی است <b>صفر</b> ثبت می‌شود؛ اگر می‌خواهید آن‌ها با '
-            'محاسبه خودکار پر شوند، تیک «ستون‌های خالی خودکار محاسبه شوند» را بزنید.</p>'
+            'و بعد «ورود» را بزنید. سطرهای ناقص (بدون پلاک یا وزن یا با تاریخ نادرست) خودکار غیرفعال‌اند.</p>'
+            '<p class="mut"><b>قاعده ثبت:</b> هر قلمی که ستونش در فایل باشد دقیقاً با <b>همان عدد فایل</b> ثبت '
+            'می‌شود (خانه خالی = صفر). اقلامی که در قرارداد توافق شده‌اند — کرایه افغانی/دالری، کمیسیون جواز، '
+            'کمیسیون بارچالان، کمیسیون صراف، متفرقه افغانی/دالری، هزینه فی تن دالری/افغانی، اسکورت و باسکول — '
+            '<b>همیشه از قرارداد</b> گرفته می‌شوند (بعد از ثبت می‌توانید دستی عوض کنید). اگر می‌خواهید '
+            'ستون‌های خالی با محاسبه خودکار پر شوند نه صفر، تیک «ستون‌های خالی خودکار محاسبه شوند» را بزنید.</p>'
             '<form id="imp" method="post" action="/items/import/commit" class="actions bulkbar">'
             '<input type="hidden" name="token" value="%s">'
             '<input type="hidden" name="back" value="%s">'
@@ -6466,7 +6715,8 @@ def h_items_import_preview(c):
             '<button class="btn">ورود تانکرهای انتخاب‌شده</button>'
             '<a class="btn gray" href="/items/import">فایل دیگر</a>'
             '<a class="btn gray" href="%s">انصراف</a></form>'
-            % (esc(token), esc(back_url), esc(back_url)) + rows_to_table(tbl, [("chk", "", "", True), ("line", "سطر", "", True),
+            % (esc(token), esc(back_url), esc(back_url)) + unknown_cols_panel(pay) +
+            rows_to_table(tbl, [("chk", "", "", True), ("line", "سطر", "", True),
                                        ("date", "تاریخ"), ("wb", "بارنامه"), ("pl", "ترانزیت"),
                                        ("drv", "راننده"), ("own", "مالک بار"), ("w", "وزن بارنامه", "num"),
                                        ("pw", "وزن محصولی", "num"), ("cells", "خانه هزینه", "num"),
@@ -6474,6 +6724,27 @@ def h_items_import_preview(c):
     return ("html", layout(c.user, "پیش‌نمایش ورود گروهی", body, "/items",
                            crumbs=[("تانکرها", "/items"), ("ورود گروهی", "/items/import"),
                                    ("پیش‌نمایش", None)]))
+
+
+def apply_column_mapping(rec, mapping):
+    """ستون‌های ناشناخته‌ای که کاربر در پیش‌نمایش به یک قلم هزینه وصل کرده است."""
+    extra = rec.get("extra") or {}
+    cells = [list(x) for x in (rec.get("cells") or [])]
+    file_costs = [list(x) for x in (rec.get("file_costs") or [])]
+    for i_str, (ct_id, side) in mapping.items():
+        val = extra.get(str(i_str))
+        if val is None or str(val).strip() == "":
+            continue
+        try:
+            num = float(db_text_number(val).replace("٫", "."))
+        except ValueError:
+            continue
+        cells = [c for c in cells if not (int(c[0]) == ct_id and c[1] == side)]
+        cells.append([ct_id, side, num])
+        if [ct_id, side] not in [[int(a), b] for a, b in file_costs]:
+            file_costs.append([ct_id, side])
+        rec["cost_mode"] = True
+    rec["cells"], rec["file_costs"] = cells, file_costs
 
 
 def h_items_import_commit(c):
@@ -6496,6 +6767,16 @@ def h_items_import_commit(c):
     if not sel:
         return msg_ok(c, "/items/import/preview?t=" + token, "هیچ سطری انتخاب نشده بود.")
     autofill = c.g("autofill") == "1"     # پیش‌فرض: خالی = صفر
+    mapping = {}
+    for k in list(c.form.keys()):
+        if not k.startswith("map_"):
+            continue
+        v = c.form.get(k) or ""
+        if "|" not in v:
+            continue
+        ct_s, sd = v.split("|", 1)
+        if ct_s.isdigit() and sd in ("customer", "producer"):
+            mapping[k[4:]] = (int(ct_s), sd)
     n_new = n_upd = n_cells = n_err = 0
     touched = set()
     for idx in sel:
@@ -6505,8 +6786,9 @@ def h_items_import_commit(c):
         if pin_number:                     # همه سطرها به همین فاکتور وصل می‌شوند
             rec["vals"] = dict(rec["vals"])
             rec["vals"]["invoice"] = pin_number
-        if autofill:
-            rec["cost_mode"] = False          # ستون‌های خالی با محاسبه خودکار پر شوند
+        rec["autofill"] = autofill            # ستون‌های خالی خودکار محاسبه شوند؟
+        if mapping:
+            apply_column_mapping(rec, mapping)
         if rec["errors"]:
             n_err += 1
             continue
@@ -6995,10 +7277,21 @@ def h_invoice_costs_import(c, iid):
     if missing:
         return msg_ok(c, back, "ستون‌های کلیدی در سطر اول پیدا نشد: %s. از فایل اکسل خود فاکتور استفاده کنید."
                       % "، ".join(missing))
-    by_header = {_key_text(name): (t, side) for name, t, side in cost_columns()}
-    plan = [(i, by_header[h][0], by_header[h][1]) for i, h in enumerate(header) if h in by_header]
+    plan, unknown = [], []
+    for i, h in enumerate(header):
+        if not h or h in [(_key_text(k)) for k in COST_KEY_COLS] or \
+                h in [(_key_text(n)) for names in aliases.values() for n in names]:
+            continue
+        m = match_cost_header(h)
+        if m:
+            plan.append((i, m[0], m[1]))
+        else:
+            sample = [db_text_number(r[i]) for r in rows[1:6] if i < len(r) and db_text_number(r[i])]
+            if sample:
+                unknown.append((h, "، ".join(sample[:3])))
     if not plan:
-        return msg_ok(c, back, "هیچ ستون هزینه‌ای در سطر اول شناخته نشد.")
+        return msg_ok(c, back, "هیچ ستون هزینه‌ای در سطر اول شناخته نشد%s."
+                      % (("، ستون‌های ناشناخته: " + "، ".join(u[0] for u in unknown)) if unknown else ""))
 
     n_ok = n_cells = n_weight = 0
     bad = []
@@ -7043,8 +7336,12 @@ def h_invoice_costs_import(c, iid):
             item = dict(item)
             item[wkey] = wnum
             n_weight += 1
+        contract, _it = item_contract(item["id"])
         for idx, ct, side in plan:
             if idx >= len(row):
+                continue
+            # اقلام توافق‌شده در قرارداد: قیمت از قرارداد، عدد فایل روی آن نوشته نمی‌شود
+            if is_contract_row(ct["rule"], side, contract):
                 continue
             val = db_text_number(row[idx])
             if val == "":
@@ -7056,29 +7353,20 @@ def h_invoice_costs_import(c, iid):
                 continue
             existing = q("SELECT * FROM item_costs WHERE item_id=? AND cost_type_id=? AND side=?",
                          (item["id"], ct["id"], side), one=True)
-            afn = existing["amount_afn"] if existing else 0
-            usd = existing["amount_usd"] if existing else 0
-            kg = existing["qty_kg"] if existing else 0
-            cur_val = {"AFN": afn, "USD": usd, "KG": kg}.get(ct["currency"], afn) or 0
-            if ct["currency"] == "USD":
-                usd = numv
-            elif ct["currency"] == "KG":
-                kg = numv
-            else:
-                afn = numv
+            cur_val = (existing[{"AFN": "amount_afn", "USD": "amount_usd", "KG": "qty_kg"}.get(
+                ct["currency"], "amount_afn")] if existing else 0) or 0
             if existing and abs(float(cur_val) - float(numv)) < 0.0001:
                 continue                      # مقدار عوض نشده؛ دست نمی‌زنیم
-            if existing:
-                ex("UPDATE item_costs SET amount_afn=?, amount_usd=?, qty_kg=?, manual=1 WHERE id=?",
-                   (afn, usd, kg, existing["id"]))
-            else:
-                ex("""INSERT INTO item_costs(item_id,cost_type_id,side,amount_afn,amount_usd,qty_kg,manual)
-                      VALUES(?,?,?,?,?,?,1)""", (item["id"], ct["id"], side, afn, usd, kg))
+            set_cost_cell(item["id"], ct, side, numv)
             n_cells += 1
     calc.recalc_invoice(inv["id"])
     msg = "%d تانکر بررسی شد و %d خانه هزینه در فاکتور %s تغییر کرد." % (n_ok, n_cells, inv["number"])
     if n_weight:
         msg += " وزن %d تانکر هم اصلاح شد." % n_weight
+    if unknown:
+        msg += (" %d ستون شناخته نشد و نادیده گرفته شد (%s) — اگر باید ثبت شوند، نام ستون را با "
+                "نام قلم کاتالوگ هزینه یکی کنید یا از «ورود گروهی تانکرها» استفاده کنید."
+                % (len(unknown), "، ".join(u[0] for u in unknown[:5])))
     if bad:
         msg += " %d سطر رد شد: %s" % (len(bad), "؛ ".join(bad[:4]) + (" …" if len(bad) > 4 else ""))
     return msg_ok(c, back, msg)
